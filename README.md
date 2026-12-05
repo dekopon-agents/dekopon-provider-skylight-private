@@ -657,7 +657,7 @@ list index and populated detail included items were browser-observed. Every test
 ## Build and verification
 
 The only compiler provenance is exact Rust 1.98.1. Component composition uses exact `wasm-tools`
-1.259.0. The SDK, testkit, and broker crates are pinned to published core 0.75.0.
+1.264.0. The SDK, testkit, and broker crates are pinned to published core 0.75.0.
 The SDK owns the provider world and stdio bindings; this repository keeps no WIT mirror.
 The buffered HTTP import is `dekopon:http/client@1.1.0`; no HTTP 1.2 import is used.
 
