@@ -719,7 +719,7 @@ Successful browser reads use the browser's separate authentication context; nati
 success still requires separately authorized validation. No credential/session data is in fixtures.
 
 The component artifact ceiling is **1,048,576 bytes (1 MiB)**. To stay under it,
-`Cargo.toml`'s `[profile.release]` sets `opt-level = "z"` and `strip = true`. The embedded
+`Cargo.toml`'s `[profile.release]` sets `opt-level = "z"`, `lto = "fat"`, and `strip = true`. The embedded
 license sections are kept; only the symbol name section is dropped, so wasm backtraces carry no
 function names. The former 589,824-byte
 (576 KiB) bound predated the SDK-owned stdio bindings and typed export, which add code without
