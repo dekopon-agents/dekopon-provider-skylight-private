@@ -72,7 +72,7 @@ providerSettings:
 ```
 
 Every route appends `/api/...` to this base, preserving a configured path prefix and encoded
-query values. SDK 0.75.0 validates the base as HTTP or HTTPS with a host and no userinfo, query,
+query values. The SDK validates the base as HTTP or HTTPS with a host and no userinfo, query,
 fragment or whitespace. Malformed settings and unknown keys fail before HTTP. Omitted settings
 or an empty settings object keep the default. Model inputs and CLI flags cannot set an origin.
 
@@ -657,7 +657,7 @@ list index and populated detail included items were browser-observed. Every test
 ## Build and verification
 
 The only compiler provenance is exact Rust 1.98.1. Component composition uses exact `wasm-tools`
-1.259.0. The SDK, testkit, and broker crates are pinned to published core 0.75.0.
+1.264.0. The SDK, testkit, and broker crates are pinned to published core 0.106.0.
 The SDK owns the provider world and stdio bindings; this repository keeps no WIT mirror.
 The buffered HTTP import is `dekopon:http/client@1.1.0`; no HTTP 1.2 import is used.
 
@@ -719,8 +719,9 @@ Successful browser reads use the browser's separate authentication context; nati
 success still requires separately authorized validation. No credential/session data is in fixtures.
 
 The component artifact ceiling is **1,048,576 bytes (1 MiB)**. To stay under it,
-`Cargo.toml`'s `[profile.release]` sets `opt-level = "z"` and `strip = true`. The embedded
-license sections are kept; only the symbol name section is dropped, so wasm backtraces carry no
+`Cargo.toml`'s `[profile.release]` sets `opt-level = "z"` and `strip = true`.
+The shared build also reads `rustflags` to remove relocation padding from the Wasm code section.
+The embedded license sections are kept; only the symbol name section is dropped, so wasm backtraces carry no
 function names. The former 589,824-byte
 (576 KiB) bound predated the SDK-owned stdio bindings and typed export, which add code without
 adding ambient authority. This changes only the artifact-size gate: **128,000,000 fuel,

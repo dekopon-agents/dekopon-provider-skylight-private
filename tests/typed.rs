@@ -538,15 +538,23 @@ fn malformed_inputs_and_unknown_ids_fail_before_any_http() -> TestResult {
         unknown.is_err(),
         "unknown ID must be rejected at broker boundary"
     );
-    for input in [r#"{"frameId":"one","frameId":"two"}"#, r#"{"frameId":{}}"#] {
+    Ok(())
+}
+
+#[test]
+fn native_invalid_input_diagnostics_do_not_echo_values() {
+    for (input, diagnostic) in [
+        (
+            r#"{"frameId":"one","frameId":"two"}"#,
+            "the input does not match the capability's input schema\n",
+        ),
+        (r#"{"frameId":{}}"#, "invalid input: frameId: wrong type\n"),
+    ] {
         let actual = Native::<SkylightPrivate>::new().call(CATEGORIES, input);
         assert_eq!(actual.status, 2);
-        assert_eq!(
-            actual.stderr,
-            "the input does not match the capability's input schema\n"
-        );
+        assert_eq!(actual.stderr, diagnostic);
+        assert!(actual.stdout.is_empty());
     }
-    Ok(())
 }
 
 #[test]
