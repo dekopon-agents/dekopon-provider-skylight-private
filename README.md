@@ -72,7 +72,7 @@ providerSettings:
 ```
 
 Every route appends `/api/...` to this base, preserving a configured path prefix and encoded
-query values. SDK 0.75.0 validates the base as HTTP or HTTPS with a host and no userinfo, query,
+query values. The SDK validates the base as HTTP or HTTPS with a host and no userinfo, query,
 fragment or whitespace. Malformed settings and unknown keys fail before HTTP. Omitted settings
 or an empty settings object keep the default. Model inputs and CLI flags cannot set an origin.
 
@@ -657,7 +657,7 @@ list index and populated detail included items were browser-observed. Every test
 ## Build and verification
 
 The only compiler provenance is exact Rust 1.98.1. Component composition uses exact `wasm-tools`
-1.264.0. The SDK, testkit, and broker crates are pinned to published core 0.75.0.
+1.264.0. The SDK, testkit, and broker crates are pinned to published core 0.106.0.
 The SDK owns the provider world and stdio bindings; this repository keeps no WIT mirror.
 The buffered HTTP import is `dekopon:http/client@1.1.0`; no HTTP 1.2 import is used.
 

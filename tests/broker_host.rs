@@ -119,7 +119,7 @@ fn authorized(
             "skylight-private".parse().unwrap(),
             "skylight-test-decision".to_owned(),
             "skylight-test-broker".parse::<PrincipalId>().unwrap(),
-            // 0.75.0 requires a 64-hex-digit policy digest; a synthetic one, as the testkit uses.
+            // The broker requires a 64-hex-digit policy digest; a synthetic one, as the testkit uses.
             "a".repeat(64),
             constraints,
         )
@@ -208,21 +208,11 @@ async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_s
     );
     for (capability, input) in cases {
         for (host, method, bytes, reason) in [
-            ("not-skylight.invalid", "GET", 4096, PolicyViolation::Denied),
-            (
-                "app.ourskylight.com.evil.invalid",
-                "GET",
-                4096,
-                PolicyViolation::Denied,
-            ),
-            (
-                "app.ourskylight.com:444",
-                "GET",
-                4096,
-                PolicyViolation::Denied,
-            ),
-            ("app.ourskylight.com", "POST", 4096, PolicyViolation::Denied),
-            ("app.ourskylight.com", "GET", 1, PolicyViolation::ByteLimit),
+            ("not-skylight.invalid", "GET", 4096, "denied"),
+            ("app.ourskylight.com.evil.invalid", "GET", 4096, "denied"),
+            ("app.ourskylight.com:444", "GET", 4096, "denied"),
+            ("app.ourskylight.com", "POST", 4096, "denied"),
+            ("app.ourskylight.com", "GET", 1, "byte-limit"),
         ] {
             let failure = registry
                 .invoke(
@@ -233,7 +223,7 @@ async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_s
                 .await
                 .unwrap_err();
             assert!(
-                matches!(failure.error.as_ref(), BrokerHostError::HostCallRejected { reason: HostCallRejection::Http(actual), .. } if *actual == reason),
+                matches!(failure.error.as_ref(), BrokerHostError::HostCallRejected { reason: HostCallRejection::Http(actual), .. } if actual.label() == reason),
                 "{capability}: {:?}",
                 failure.error
             );
