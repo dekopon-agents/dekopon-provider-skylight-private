@@ -43,5 +43,4 @@ unimplemented = "deny"
 # lose function names, and code favours size over speed.
 [profile.release]
 opt-level = "z"
-lto = "fat"
 strip = true
