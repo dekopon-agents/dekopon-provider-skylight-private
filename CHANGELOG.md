@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.0] - 2026-12-06
+
+### Added
+
+- Calendar event, list, list-item, category and chore write capabilities.
+- Photo, message, album and month-in-review reads.
+
+### Changed
+
+- Update the SDK and test harness to Dekopon 0.106.0 with patched Wasmtime.
+
 ## [0.8.1] - 2026-10-19
 
 ### Changed
