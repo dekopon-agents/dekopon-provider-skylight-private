@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Replace yanked chacha20 0.10.1 with the compatible 0.10.2 release.
+- Bump serde_json to 1.0.157 to clear RUSTSEC-2026-0649, -0650 and -0659.
 
 ## [0.9.0] - 2026-12-06
 
