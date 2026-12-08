@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "dekopon-skylight-private-provider"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "clap",
  "dekopon-broker-host",
