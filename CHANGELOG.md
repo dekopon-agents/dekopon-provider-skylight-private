@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.2] - 2026-12-15
+
+### Changed
+
+- Release builds are size-optimized: the component is about a third smaller, with no behavior change.
+
 ## [0.9.1] - 2026-12-08
 
 ### Fixed
