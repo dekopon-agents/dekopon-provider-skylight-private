@@ -35,6 +35,18 @@ mod household;
 #[cfg(test)]
 mod household_tests;
 
+// The crate is `cdylib` alone so release builds get LTO, which leaves no `rlib` for integration
+// tests to link. These two native-boundary suites therefore compile here, unchanged, and still name
+// the crate by its public path.
+#[cfg(test)]
+extern crate self as dekopon_skylight_private_provider;
+#[cfg(test)]
+#[path = "../tests/cassette.rs"]
+mod cassette;
+#[cfg(test)]
+#[path = "../tests/typed.rs"]
+mod typed;
+
 #[cfg(test)]
 const ACCOUNT_CAPABILITY: &str = "skylight-private.account.read";
 #[cfg(test)]

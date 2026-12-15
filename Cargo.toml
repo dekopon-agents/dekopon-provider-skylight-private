@@ -9,9 +9,16 @@ description = "Unsupported private Skylight account and frame reads over broker 
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dekopon-agents/dekopon-provider-skylight-private"
 publish = false
+# `tests/typed.rs` and `tests/cassette.rs` compile inside the library's test target (see
+# `src/lib.rs`), because a `cdylib`-only crate has no `rlib` for an integration test to link.
+autotests = false
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# `cdylib` alone: Cargo and rustc skip LTO when the same crate is also built as an `rlib`.
+crate-type = ["cdylib"]
+
+[[test]]
+name = "broker_host"
 
 [dependencies]
 clap = { version = "=4.6.6", features = ["derive"] }
@@ -39,10 +46,9 @@ todo = "deny"
 unimplemented = "deny"
 
 # Size budget for the 1 MiB component ceiling (README "Build and verification"). `opt-level = "z"`
-# optimises for size; `strip = "symbols"` drops the symbol name section. The trade: wasm backtraces
-# lose function names, and code favours size over speed. `lto = "fat"` is inert while the crate is
-# also an `rlib` (Cargo skips LTO for mixed crate types), and wasm32 already defaults to
-# `panic = "abort"`; the shared build already passes one codegen unit.
+# optimises for size, `lto = "fat"` with one codegen unit optimises across crates, and
+# `strip = "symbols"` drops the symbol name section. The trade: wasm backtraces lose function
+# names, and code favours size over speed. wasm32 already defaults to `panic = "abort"`.
 [profile.release]
 codegen-units = 1
 lto = "fat"
