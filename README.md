@@ -4,7 +4,8 @@
 > not affiliated with, endorsed by, or supported by Skylight. Skylight publishes no public API for
 > these routes; they can change without notice, and using them may violate applicable terms or
 > trigger account enforcement. Source-backed contracts and synthetic tests are not official support.
-> **Successful native broker HTTP validation is pending.** No subscription tier is inferred from HTTP errors.
+> **Native broker HTTP is confirmed for the three adds named below; validation of the rest is
+> pending.** No subscription tier is inferred from HTTP errors.
 
 `skylight-private` is a broker-only Rust component implementing API
 `dekopon.dev/provider/v1alpha1`. Its thirty-five ordered capabilities are independently grantable.
@@ -12,9 +13,9 @@ The seventeen reads are Medium-risk and read-only (`ReadOnly`). The eighteen wri
 `ExternalWrite`: three calendar event writes, four list item writes, three list writes, four
 category writes and four task (chore) writes. Creates, updates and completes are High risk; deletes are Critical. Because they are not
 `ReadOnly`, no write ever joins the broker's `skylight-private:read-only` group.
-**No write is granted or bound in any deployment, and whether Skylight accepts a write made with
-the broker's token is unverified: no live write has been made.** Requests default to
-`https://app.ourskylight.com/api`:
+A write runs only where a deployment grants and binds it. Skylight has accepted live `event-add`
+(timed and all-day), `list-create` and `chore-add` requests; its acceptance of the other writes is
+unverified. Requests default to `https://app.ourskylight.com/api`:
 
 | Capability | Method and route | Small projection |
 |---|---|---|
@@ -116,22 +117,24 @@ access; the component replay requires `DEKOPON_PROVIDER_COMPONENT` and never sil
 | `list-item-update --frame ID --list ID --item ID [--label TEXT] [--status completed\|pending] [--position N]` | `frameId`, `listId`, `itemId` and at least one optional field |
 | `list-item-complete --frame ID --list ID --item ID [--status completed\|pending]` | `frameId`, `listId`, `itemId`; optional `status`, default `completed` |
 | `list-item-delete --frame ID --list ID --item ID` | `frameId`, `listId`, `itemId` |
-| `list-create --frame ID --label TEXT [--color COLOR] [--kind shopping\|to_do]` | `frameId`, `label`; optional `color`, `kind` |
+| `list-create --frame ID --label TEXT --color '#RRGGBB' [--kind shopping\|to_do]` | `frameId`, `label`, `color`; optional `kind` |
 | `list-update --frame ID --list ID [--label TEXT] [--color COLOR] [--kind shopping\|to_do]` | `frameId`, `listId` and at least one optional field |
 | `list-delete --frame ID --list ID` | `frameId`, `listId` |
 | `category-add --frame ID --label TEXT --color COLOR` | `frameId`, `label`, `color` |
 | `category-find-or-create --frame ID --label TEXT --color COLOR` | `frameId`, `label`, `color` |
 | `category-update --frame ID --category ID [--label TEXT] [--color COLOR]` | `frameId`, `categoryId` and at least one optional field |
 | `category-delete --frame ID --category ID [--reassign-to ID]` | `frameId`, `categoryId`; optional `reassignToId` |
-| `chore-add --frame ID --summary TEXT [--start DATE] [--reward-points N] [--category ID] [--recurring true\|false] [--rrule RULE]... [--up-for-grabs true\|false] [--emoji ICON] [--status pending\|complete]` | `frameId`, `summary`; optional `start`, `rewardPoints`, `categoryId`, `recurring`, `recurrenceSet`, `upForGrabs`, `emojiIcon`, `status` |
+| `chore-add --frame ID --summary TEXT --category ID [--start DATE] [--reward-points N] [--recurring true\|false] [--rrule RULE]... [--up-for-grabs true\|false] [--emoji ICON] [--status pending\|complete]` | `frameId`, `summary`, `categoryId`; optional `start`, `rewardPoints`, `recurring`, `recurrenceSet`, `upForGrabs`, `emojiIcon`, `status` |
 | `chore-update --frame ID --chore ID [--summary TEXT] [--start DATE] [--reward-points N] [--status pending\|complete] [--category ID] [--emoji ICON]` | `frameId`, `taskId` and at least one optional field |
 | `chore-complete --frame ID --chore ID [--status complete\|pending] [--instance-date DATE] [--category ID]` | `frameId`, `taskId`; optional `status` (default `complete`), `instanceDate`, `categoryId` |
 | `chore-delete --frame ID --chore ID` | `frameId`, `taskId` |
 | `--help`, `-h`, `help` | renders help, exit 0; no proposal or HTTP |
 
 Selectors and date/zone values are required strings; optional inclusion flags are typed as above. Flags can be reordered. Only `event-add`'s `--category` and `--rrule`, and `chore-add`'s `--rrule`, may repeat: each occurrence adds one array element, at most 16. Every other flag may appear once; no positional IDs,
-`--flag=value`, implicit frame, per-command help, stdin JSON, or transport escape hatch is accepted.
-Unknown/missing/duplicate flags and invalid values return a fixed sanitized usage error, exit 2.
+`--flag=value`, implicit frame, stdin JSON, or transport escape hatch is accepted.
+Unknown/missing/duplicate flags and invalid values return a sanitized usage error, exit 2.
+`COMMAND --help` lists one command's flags; for `event-add`, `list-create` and `chore-add` it also
+shows an example that works.
 Piped input is ignored. Every input schema has `additionalProperties:false`; duplicate wire JSON
 members fail closed. Account/frames still reject every selector and flag. The SDK `clap` feature
 remains off. Proposals undergo the same constraint/Cedar/broker authorization as direct invocation;
@@ -148,7 +151,9 @@ The writes take only typed, bounded fields, and every write input has `additiona
 
 - `summary` is 1–256 UTF-8 bytes, not blank, with no control characters.
 - `startsAt` and `endsAt` are a Gregorian `YYYY-MM-DD` or that date with `THH:MM[:SS[.fraction]]`
-  and an optional `Z` or `±HH:MM` (at most 64 bytes). They are sent as given, not converted.
+  and `Z` or `±HH:MM` (at most 64 bytes). They are sent as given, not converted. A clock time
+  without an offset is refused before HTTP: Skylight reads it as UTC, and `timezone` doesn't change
+  that.
 - `allDay` is a boolean. `timezone` follows the calendar read's rule.
 - `categoryIds` holds 1–16 unique selectors. `rrule` holds 1–16 printable-ASCII strings of 1–256
   bytes; the provider sends recurrence rules as given and does not interpret them.
@@ -196,13 +201,13 @@ documented, so each is projected through the same JSON:API envelope as the other
 
 ### List writes
 
-`list-create` sends `label` and an optional `color` and `kind`. `list-update` sends any of these,
+`list-create` sends `label`, `color` and an optional `kind`. `list-update` sends any of these,
 and must name at least one. `list-delete` sends no body and removes the list with its items.
 Inputs are bounded as follows:
 
 - `label` follows the item label rule.
-- `color` is 1–32 ASCII letters, digits, `#`, `_` or `-`: a hex code or a palette name. Skylight's
-  accepted colors are unverified.
+- `color` on `list-create` is required and is `#RRGGBB`: Skylight answers 422 without one or with a
+  name such as `blue`. On `list-update` it is 1–32 ASCII letters, digits, `#`, `_` or `-`.
 - `kind` is exactly `shopping` or `to_do`, pyskylight's documented values.
 
 pyskylight's `hide_from_frame` is not offered, because the read side reports a different flag
@@ -213,10 +218,10 @@ pyskylight's `hide_from_frame` is not offered, because the read side reports a d
 The task writes go to the same `/chores` route the `tasks` read uses. Every request, writes
 included, sends `skylight-api-version`.
 
-- `chore-add` requires a `summary`. Its other fields are optional:
+- `chore-add` requires a `summary` and a `categoryId`; Skylight answers 422 without a category. Its
+  other fields are optional:
   - `start`: a Gregorian `YYYY-MM-DD` date.
   - `rewardPoints`: 0–1,000.
-  - `categoryId`: an assignment category, as a selector.
   - `recurring`: a boolean.
   - `recurrenceSet`: 1–16 printable-ASCII rules of 1–256 bytes, not interpreted.
   - `upForGrabs`: a boolean.
@@ -238,8 +243,8 @@ because its values are unknown. Neither are `extra` or pyskylight's `create_mult
 Categories carry family-member linkage on the read side, so these writes change what other reads
 show.
 
-- `category-add` and `category-find-or-create` both require `label` and `color`, with the list
-  rules. Find-or-create finds or creates one category by label and color. Which fields Skylight matches on
+- `category-add` and `category-find-or-create` both require `label` and `color`, with the
+  `list-update` rules. Find-or-create finds or creates one category by label and color. Which fields Skylight matches on
   is unverified, so a new color with an existing label may create a second category.
 - `category-update` sends a PATCH with either field, and must name at least one.
 - `category-delete` sends no body. Its optional `reassignToId` is a bounded selector and becomes
@@ -384,12 +389,15 @@ Failures redact URI, status detail, headers, body, credentials and transport/par
 |---|---|
 | `unknown-capability` | `the provider has no such capability` (or a broker-level unknown-ID refusal) |
 | `invalid-input` | `the input does not match the capability's input schema` |
+| `invalid-input` | `an event time is a date like 2027-01-05, or a clock time with Z or an offset like 2027-01-05T15:00:00-05:00; the timezone (--tz) does not set the offset` |
+| `invalid-input` | `a new list's color is #RRGGBB, quoted in a shell: --color '#5B8DEF'` |
 | `invalid-request` | `could not construct the fixed Skylight request` |
 | `http-failed` | `broker HTTP request failed` |
 | `invalid-response` | `the private API returned an invalid response` |
 | `reauth-required` | `the broker credential must be replaced or re-enrolled` |
 | `forbidden` | `Skylight refused this private API call` |
 | `not-found` | `the private API resource was not found` |
+| `refused-input` | `Skylight refused the input (422) and changed nothing; check it against the command's --help` |
 | `rate-limited` | `the private API rate limit was reached` |
 | `unexpected-status` | `the private API returned an unexpected status` |
 
@@ -493,8 +501,8 @@ the four list item writes (`list-add`, `list-item-update`, `list-item-complete`,
 `list-item-delete`), the three list writes (`list-create`, `list-update`, `list-delete`) and
 the four category writes (`category-add`, `category-find-or-create`, `category-update`,
 `category-delete`), and the four task writes (`chore-add`, `chore-update`, `chore-complete`,
-`chore-delete`). They are inert: none is granted or bound in any deployment, and Skylight's acceptance of them is
-unverified. No other mutation, no auth command and no sensitive helper is implemented. Tasks is now supported through the browser-verified chores
+`chore-delete`). Each runs only where a deployment grants and binds it. Skylight has accepted
+`event-add`, `list-create` and `chore-add` live; its acceptance of the others is unverified. No other mutation, no auth command and no sensitive helper is implemented. Tasks is now supported through the browser-verified chores
 route, not an extra Python registration. All names below are Python registrations, not aliases.
 
 **Partial** means source-compatible route with intentionally bounded arguments/output. Provider
@@ -513,7 +521,7 @@ list index and populated detail included items were browser-observed. Every test
 | `frames` | Read | Partial: bounded IDs/names; no include-deleted |
 | `frame` | Read | Not implemented; out of scope |
 | `events` | Read | Partial: bounded dates/zone, optional verified include, source times/recurrence/category linkage |
-| `event-add` | Action | Partial: `event-add` → `calendar.events.create`; typed fields only, no `--json`/extra; ungranted, live acceptance unverified |
+| `event-add` | Action | Partial: `event-add` → `calendar.events.create`; typed fields only, no `--json`/extra; accepted live |
 | `event-update` | Action | Partial: `event-update` → `calendar.events.update`; summary/times/all-day/zone only; ungranted, live acceptance unverified |
 | `event-delete` | Action | Partial: `event-delete` → `calendar.events.delete`; ungranted, live acceptance unverified |
 | `categories` | Read | Partial: labels/flags/family-member linkage; no inferred profiles |
@@ -536,12 +544,12 @@ list index and populated detail included items were browser-observed. Every test
 | `list-items` | Read | Partial: typed labels/source status/section/linkage; route source-only |
 | `category` | Read | Not implemented; out of scope |
 | `update-meal-category` | Action | Not implemented; out of scope |
-| `chore-add` | Action | Partial: `chore-add` → `tasks.create`; typed fields; no `start_time`, `recurring_until` or extra; ungranted, live acceptance unverified |
+| `chore-add` | Action | Partial: `chore-add` → `tasks.create`; typed fields; no `start_time`, `recurring_until` or extra; accepted live |
 | `chore-add-multiple` | Action | Not implemented; out of scope |
 | `chore-update` | Action | Partial: `chore-update` → `tasks.update`; summary, start, points, status, category, icon; ungranted, live acceptance unverified |
 | `chore-complete` | Action | Partial: `chore-complete` → `tasks.complete`; status, instance date, category; no `instance_time`; ungranted, live acceptance unverified |
 | `chore-delete` | Action | Partial: `chore-delete` → `tasks.delete`; no `apply_to`; ungranted, live acceptance unverified |
-| `list-create` | Action | Partial: `list-create` → `lists.create`; label, color, `shopping`/`to_do` kind; no hide flag or extra; ungranted, live acceptance unverified |
+| `list-create` | Action | Partial: `list-create` → `lists.create`; label, color, `shopping`/`to_do` kind; no hide flag or extra; accepted live |
 | `list-update` | Action | Partial: `list-update` → `lists.update`; label, color, kind; ungranted, live acceptance unverified |
 | `list-delete` | Action | Partial: `list-delete` → `lists.delete`; ungranted, live acceptance unverified |
 | `list-item-update` | Action | Partial: `list-item-update` → `list.items.update`; label, `completed`/`pending` status, position; no `extra`; ungranted, live acceptance unverified |

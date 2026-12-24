@@ -4,7 +4,7 @@ This provider performs no OAuth. It never sees an access token, a refresh token,
 record. The Dekopon broker owns all of it: it keeps the OAuth record, refreshes it, rotates the
 refresh token while the provider is idle, adopts a new seed, seals a dead token family, and injects
 `Authorization: Bearer …` into the one request this provider builds: a GET for a read, or a
-write's fixed method. No write is bound in any deployment.
+write's fixed method. The bindings below cover the reads only.
 
 The existing provider artifact works unchanged. There is no provider setting, rebuild or release for
 this path. The broker side needs core `dekopon-brokerd` v0.48.0 and Helm chart 0.35.0:
@@ -103,7 +103,7 @@ Every binding uses `sink: httpBearer`, `allowedHosts: [app.ourskylight.com]`,
 | `skylight-list-items-list` | `skylight-private.list.items.list` | `segmentPrefix /api/frames` | no |
 | `skylight-tasks-list` | `skylight-private.tasks.list` | `segmentPrefix /api/frames` | yes |
 
-No write is bound. A future `skylight-private.categories.delete` binding that permits
+No write is bound here. A `skylight-private.categories.delete` binding that permits
 `--reassign-to` needs `allowQuery: true`: that write then sends `?reassign_to_id=…`, and the broker
 refuses to inject the bearer on a URL with a query unless the binding allows one.
 
