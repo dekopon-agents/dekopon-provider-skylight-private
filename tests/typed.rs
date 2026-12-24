@@ -95,6 +95,16 @@ fn component_conforms_and_declares_only_broker_imports() -> TestResult {
     assert_eq!(create["required"], json!(["frameId", "summary"]));
     assert_eq!(create["properties"]["summary"]["maxLength"], 256);
     assert_eq!(create["properties"]["startsAt"]["maxLength"], 64);
+    let offset = "(Z|[+-][0-9]{2}:[0-9]{2}))?$";
+    for (index, field) in [
+        (8, "startsAt"),
+        (8, "endsAt"),
+        (9, "startsAt"),
+        (9, "endsAt"),
+    ] {
+        let time = &manifest.capabilities[index].input_schema["properties"][field];
+        assert!(time["pattern"].as_str().unwrap().ends_with(offset));
+    }
     let categories = &create["properties"]["categoryIds"];
     assert_eq!(categories["maxItems"], 16);
     assert_eq!(categories["uniqueItems"], true);
@@ -137,12 +147,18 @@ fn component_conforms_and_declares_only_broker_imports() -> TestResult {
         json!(["frameId", "listId", "itemId"])
     );
     let list_create = &manifest.capabilities[15].input_schema;
-    assert_eq!(list_create["required"], json!(["frameId", "label"]));
+    assert_eq!(
+        list_create["required"],
+        json!(["frameId", "label", "color"])
+    );
     assert_eq!(
         list_create["properties"]["kind"]["enum"],
         json!(["shopping", "to_do"])
     );
-    assert_eq!(list_create["properties"]["color"]["maxLength"], 32);
+    assert_eq!(
+        list_create["properties"]["color"]["pattern"],
+        "^#[0-9A-Fa-f]{6}$"
+    );
     assert!(list_create["properties"].get("hideFromFrame").is_none());
     assert_eq!(manifest.capabilities[16].input_schema["minProperties"], 3);
     assert_eq!(
@@ -164,6 +180,10 @@ fn component_conforms_and_declares_only_broker_imports() -> TestResult {
     assert_eq!(
         category_delete["properties"]["reassignToId"]["pattern"],
         "^[A-Za-z0-9_-]+$"
+    );
+    assert_eq!(
+        manifest.capabilities[22].input_schema["required"],
+        json!(["frameId", "summary", "categoryId"])
     );
     let frame = &manifest.capabilities[2].input_schema["properties"]["frameId"];
     assert_eq!(frame["minLength"], 1);

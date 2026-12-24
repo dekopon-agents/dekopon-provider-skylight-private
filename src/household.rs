@@ -478,7 +478,7 @@ impl Read {
 
 // Calendar event writes. Selectors, bounds and body fields follow INVENTORY rows 7-9; the body is
 // flat snake_case JSON with absent fields omitted, as pyskylight `client.py:168-185` sends it.
-const EVENT_TIME_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$";
+const EVENT_TIME_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2}))?$";
 const MAX_EVENT_TIME_BYTES: usize = 64;
 const MAX_EVENT_LIST: usize = 16;
 
@@ -834,17 +834,8 @@ pub struct ListCreateInput {
     frame_id: String,
     #[schemars(length(min = 1, max = 256))]
     label: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_text"
-    )]
-    #[schemars(
-        with = "String",
-        length(min = 1, max = 32),
-        regex(pattern = "^[A-Za-z0-9#_-]+$")
-    )]
-    color: Option<String>,
+    #[schemars(regex(pattern = "^#[0-9A-Fa-f]{6}$"))]
+    color: String,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -857,7 +848,7 @@ impl ListCreateInput {
     pub(crate) fn new(
         frame_id: String,
         label: String,
-        color: Option<String>,
+        color: String,
         kind: Option<String>,
     ) -> Self {
         Self {
@@ -1051,17 +1042,8 @@ pub struct TaskCreateInput {
     )]
     #[schemars(with = "u32", range(max = 1_000))]
     reward_points: Option<u64>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_text"
-    )]
-    #[schemars(
-        with = "String",
-        length(min = 1, max = 128),
-        regex(pattern = "^[A-Za-z0-9_-]+$")
-    )]
-    category_id: Option<String>,
+    #[schemars(length(min = 1, max = 128), regex(pattern = "^[A-Za-z0-9_-]+$"))]
+    category_id: String,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1109,7 +1091,7 @@ impl TaskCreateInput {
         summary: String,
         start: Option<String>,
         reward_points: Option<u64>,
-        category_id: Option<String>,
+        category_id: String,
         recurring: Option<bool>,
         recurrence_set: Vec<String>,
         up_for_grabs: Option<bool>,
@@ -1450,7 +1432,7 @@ impl Mutation {
             ),
             Self::ItemComplete => (&["frameId", "listId", "itemId"], &["status"]),
             Self::ItemDelete => (&["frameId", "listId", "itemId"], &[]),
-            Self::ListCreate => (&["frameId", "label"], &["color", "kind"]),
+            Self::ListCreate => (&["frameId", "label", "color"], &["kind"]),
             Self::ListUpdate => (&["frameId", "listId"], &["label", "color", "kind"]),
             Self::ListDelete => (&["frameId", "listId"], &[]),
             Self::CategoryCreate | Self::CategoryFindOrCreate => {
@@ -1459,11 +1441,10 @@ impl Mutation {
             Self::CategoryUpdate => (&["frameId", "categoryId"], &["label", "color"]),
             Self::CategoryDelete => (&["frameId", "categoryId"], &["reassignToId"]),
             Self::TaskCreate => (
-                &["frameId", "summary"],
+                &["frameId", "summary", "categoryId"],
                 &[
                     "start",
                     "rewardPoints",
-                    "categoryId",
                     "recurring",
                     "recurrenceSet",
                     "upForGrabs",
@@ -1566,7 +1547,12 @@ impl Mutation {
             }
             let body = ListBody {
                 label: checked("label", valid_summary)?,
-                color: checked("color", valid_color)?,
+                color: match text("color")? {
+                    Some(color) if self == Self::ListCreate && !valid_hex_color(color) => {
+                        return Err(invalid_list_color());
+                    }
+                    _ => checked("color", valid_color)?,
+                },
                 kind: checked("kind", |kind| LIST_KINDS.contains(&kind))?,
             };
             return Ok((path, Some(encode(&body)?)));
@@ -1663,10 +1649,14 @@ impl Mutation {
                 _ => (path, Some(encode(&task_body(self, object)?)?)),
             });
         }
+        let time = |key: &str| match text(key)? {
+            Some(value) if !valid_event_time(value) => Err(invalid_event_time()),
+            value => Ok(value),
+        };
         let body = EventBody {
             summary: checked("summary", valid_summary)?,
-            starts_at: checked("startsAt", valid_event_time)?,
-            ends_at: checked("endsAt", valid_event_time)?,
+            starts_at: time("startsAt")?,
+            ends_at: time("endsAt")?,
             all_day: match object.get("allDay") {
                 None => None,
                 Some(Value::Bool(value)) => Some(*value),
@@ -1803,6 +1793,13 @@ fn valid_color(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"#_-".contains(&b))
 }
 
+/// `#RRGGBB`, the only color form a list create is known to accept.
+fn valid_hex_color(value: &str) -> bool {
+    value
+        .strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 const ITEM_COMPLETED: &str = "completed";
 const ITEM_PENDING: &str = "pending";
 
@@ -1831,7 +1828,8 @@ fn valid_rule(value: &str) -> bool {
         && value.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
-/// `YYYY-MM-DD`, or that date with `THH:MM[:SS[.fraction]]` and an optional `Z` or `±HH:MM`.
+/// `YYYY-MM-DD`, or that date with `THH:MM[:SS[.fraction]]` and `Z` or `±HH:MM`. Skylight reads a
+/// clock time without an offset as UTC whatever the timezone field says, so one is refused.
 fn valid_event_time(value: &str) -> bool {
     fn two(bytes: &[u8], max: u8) -> bool {
         bytes.len() == 2
@@ -1872,12 +1870,26 @@ fn valid_event_time(value: &str) -> bool {
         }
     }
     match rest {
-        [] | [b'Z'] => true,
+        [b'Z'] => true,
         [sign, h1, h2, b':', m1, m2] if b"+-".contains(sign) => {
             two(&[*h1, *h2], 23) && two(&[*m1, *m2], 59)
         }
         _ => false,
     }
+}
+
+pub(crate) fn invalid_event_time() -> ProviderError {
+    ProviderError::new(
+        "invalid-input",
+        "an event time is a date like 2027-01-05, or a clock time with Z or an offset like 2027-01-05T15:00:00-05:00; the timezone (--tz) does not set the offset",
+    )
+}
+
+pub(crate) fn invalid_list_color() -> ProviderError {
+    ProviderError::new(
+        "invalid-input",
+        "a new list's color is #RRGGBB, quoted in a shell: --color '#5B8DEF'",
+    )
 }
 
 pub(crate) fn invalid_household_input() -> ProviderError {

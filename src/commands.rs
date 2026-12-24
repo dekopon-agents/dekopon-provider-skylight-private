@@ -118,14 +118,21 @@ enum Command {
         #[arg(long)]
         list: String,
     },
+    /// Adds one calendar event, in one request.
+    #[command(after_help = "\
+Examples:
+  skylight event-add --frame FRAME_ID --summary Dentist --starts-at 2027-01-05T15:00:00-05:00 --tz America/New_York
+  skylight event-add --frame FRAME_ID --summary Holiday --starts-at 2027-01-05 --ends-at 2027-01-05 --all-day true")]
     EventAdd {
         #[arg(long)]
         frame: String,
         #[arg(long)]
         summary: String,
-        #[arg(long)]
+        /// A date, or a clock time with Z or an offset: 2027-01-05T15:00:00-05:00.
+        #[arg(long, value_name = "TIME")]
         starts_at: Option<String>,
-        #[arg(long)]
+        /// A date, or a clock time with Z or an offset.
+        #[arg(long, value_name = "TIME")]
         ends_at: Option<String>,
         #[arg(long)]
         all_day: Option<bool>,
@@ -145,9 +152,11 @@ enum Command {
         event: String,
         #[arg(long)]
         summary: Option<String>,
-        #[arg(long)]
+        /// A date, or a clock time with Z or an offset: 2027-01-05T15:00:00-05:00.
+        #[arg(long, value_name = "TIME")]
         starts_at: Option<String>,
-        #[arg(long)]
+        /// A date, or a clock time with Z or an offset.
+        #[arg(long, value_name = "TIME")]
         ends_at: Option<String>,
         #[arg(long)]
         all_day: Option<bool>,
@@ -202,13 +211,17 @@ enum Command {
         #[arg(long)]
         item: String,
     },
+    /// Creates one list, in one request.
+    #[command(after_help = "\
+Example:
+  skylight list-create --frame FRAME_ID --label Errands --color '#5B8DEF' --kind to_do")]
     ListCreate {
         #[arg(long)]
         frame: String,
         #[arg(long)]
         label: String,
-        #[arg(long)]
-        color: Option<String>,
+        #[arg(long, value_name = "#RRGGBB")]
+        color: String,
         #[arg(long)]
         kind: Option<String>,
     },
@@ -264,6 +277,10 @@ enum Command {
         #[arg(long)]
         reassign_to: Option<String>,
     },
+    /// Adds one chore to one category, in one request.
+    #[command(after_help = "\
+Example:
+  skylight chore-add --frame FRAME_ID --summary Dishes --start 2027-01-05 --status pending --recurring false --category CATEGORY_ID")]
     ChoreAdd {
         #[arg(long)]
         frame: String,
@@ -273,8 +290,9 @@ enum Command {
         start: Option<String>,
         #[arg(long)]
         reward_points: Option<u64>,
+        /// A category identifier, from `skylight categories`.
         #[arg(long)]
-        category: Option<String>,
+        category: String,
         #[arg(long)]
         recurring: Option<bool>,
         /// Repeat once per recurrence rule string.
@@ -619,6 +637,6 @@ fn checked<C: Capability<Provider = SkylightPrivate>>(
 ) -> Result<Proposal<SkylightPrivate>, Usage> {
     let value =
         serde_json::to_value(&input).map_err(|_| Usage::new("invalid Skylight argument"))?;
-    validate(&value).map_err(|_| Usage::new("invalid Skylight argument"))?;
+    validate(&value).map_err(|error| Usage::new(error.message().to_owned()))?;
     Ok(Proposal::to::<C>(input))
 }

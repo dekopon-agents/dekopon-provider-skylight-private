@@ -472,7 +472,7 @@ read_capability!(
 read_capability!(
     ListCreate,
     "lists.create",
-    "Creates one list with a bounded label and optional color and kind",
+    "Creates one list with a bounded label, a #RRGGBB color and an optional kind",
     household::ListCreateInput,
     method::POST,
     EffectKind::ExternalWrite,
@@ -556,7 +556,7 @@ read_capability!(
 read_capability!(
     TaskCreate,
     "tasks.create",
-    "Creates one chore with a bounded summary, date, points, category and recurrence",
+    "Creates one chore in one category, with a bounded summary, date, points and recurrence",
     household::TaskCreateInput,
     method::POST,
     EffectKind::ExternalWrite,
@@ -1016,6 +1016,10 @@ fn status_error(status: u16) -> ProviderError {
         ),
         403 => ProviderError::new("forbidden", "Skylight refused this private API call"),
         404 => ProviderError::new("not-found", "the private API resource was not found"),
+        422 => ProviderError::new(
+            "refused-input",
+            "Skylight refused the input (422) and changed nothing; check it against the command's --help",
+        ),
         429 => ProviderError::new("rate-limited", "the private API rate limit was reached"),
         _ => ProviderError::new(
             "unexpected-status",
@@ -1651,12 +1655,15 @@ mod tests {
         let failures = [
             super::unknown_capability(),
             super::invalid_input(),
+            super::household::invalid_event_time(),
+            super::household::invalid_list_color(),
             super::invalid_request(),
             super::http_failed(),
             super::invalid_response(),
             super::status_error(401),
             super::status_error(403),
             super::status_error(404),
+            super::status_error(422),
             super::status_error(429),
             super::status_error(500),
         ];
@@ -1668,6 +1675,14 @@ mod tests {
             (
                 "invalid-input",
                 "the input does not match the capability's input schema",
+            ),
+            (
+                "invalid-input",
+                "an event time is a date like 2027-01-05, or a clock time with Z or an offset like 2027-01-05T15:00:00-05:00; the timezone (--tz) does not set the offset",
+            ),
+            (
+                "invalid-input",
+                "a new list's color is #RRGGBB, quoted in a shell: --color '#5B8DEF'",
             ),
             (
                 "invalid-request",
@@ -1684,6 +1699,10 @@ mod tests {
             ),
             ("forbidden", "Skylight refused this private API call"),
             ("not-found", "the private API resource was not found"),
+            (
+                "refused-input",
+                "Skylight refused the input (422) and changed nothing; check it against the command's --help",
+            ),
             ("rate-limited", "the private API rate limit was reached"),
             (
                 "unexpected-status",

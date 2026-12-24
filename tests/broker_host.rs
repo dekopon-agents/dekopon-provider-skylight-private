@@ -350,7 +350,7 @@ fn writes() -> [(&'static str, &'static str, Value, String); 18] {
         (
             "skylight-private.lists.create",
             "POST",
-            json!({"frameId":"frame-test","label":"Groceries"}),
+            json!({"frameId":"frame-test","label":"Groceries","color":"#5B8DEF"}),
             LISTS_TARGET.to_owned(),
         ),
         (
@@ -392,7 +392,7 @@ fn writes() -> [(&'static str, &'static str, Value, String); 18] {
         (
             "skylight-private.tasks.create",
             "POST",
-            json!({"frameId":"frame-test","summary":"Feed the cat"}),
+            json!({"frameId":"frame-test","summary":"Feed the cat","categoryId":"category-7"}),
             CHORES_TARGET.to_owned(),
         ),
         (

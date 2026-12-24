@@ -406,7 +406,7 @@ fn household_count_text_byte_response_limits_and_sanitized_statuses() {
                 .code(),
             "invalid-response"
         );
-        for status in [301, 302, 401, 403, 404, 429, 500] {
+        for status in [301, 302, 401, 403, 404, 422, 429, 500] {
             let error = read
                 .invoke(input(read), |_| {
                     Ok(Response {
@@ -808,11 +808,11 @@ fn write_required(write: Mutation) -> &'static [&'static str] {
         Mutation::EventCreate => &["frameId", "summary"],
         Mutation::EventUpdate | Mutation::EventDelete => &["frameId", "eventId"],
         Mutation::ItemCreate => &["frameId", "listId", "label"],
-        Mutation::ListCreate => &["frameId", "label"],
+        Mutation::ListCreate => &["frameId", "label", "color"],
         Mutation::ListUpdate | Mutation::ListDelete => &["frameId", "listId"],
         Mutation::CategoryCreate | Mutation::CategoryFindOrCreate => &["frameId", "label", "color"],
         Mutation::CategoryUpdate | Mutation::CategoryDelete => &["frameId", "categoryId"],
-        Mutation::TaskCreate => &["frameId", "summary"],
+        Mutation::TaskCreate => &["frameId", "summary", "categoryId"],
         Mutation::TaskUpdate | Mutation::TaskComplete | Mutation::TaskDelete => {
             &["frameId", "taskId"]
         }
@@ -984,7 +984,8 @@ fn write_2xx_responses_project_the_record_or_succeed_without_one_and_never_invit
             (202, "unexpected-status"),
             (403, "forbidden"),
             (404, "not-found"),
-            (422, "unexpected-status"),
+            (422, "refused-input"),
+            (500, "unexpected-status"),
         ] {
             let error = write
                 .invoke(write_input(write), |_| {
@@ -1051,6 +1052,9 @@ fn malformed_event_write_inputs_are_refused_before_any_http() {
             ("summary", json!(["Dentist"])),
             ("startsAt", json!("2028-02-30")),
             ("startsAt", json!("2028-03-11 09:00")),
+            ("startsAt", json!("2028-03-11T09:00")),
+            ("endsAt", json!("2028-03-11T09:00:00")),
+            ("endsAt", json!("2028-03-11T09:00:00.5")),
             ("startsAt", json!("2028-03-11T24:00")),
             ("startsAt", json!("2028-03-11T09:60")),
             ("startsAt", json!("2028-03-11T09:00:00.")),
@@ -1619,10 +1623,10 @@ fn each_list_write_sends_one_request_with_its_exact_method_uri_headers_and_json_
         ),
         (
             Mutation::ListCreate,
-            json!({"frameId":"frame-test", "label":"Groceries"}),
+            json!({"frameId":"frame-test", "label":"Groceries", "color":"#5b8DEF"}),
             "POST",
             base.to_owned(),
-            br#"{"label":"Groceries"}"#,
+            br##"{"label":"Groceries","color":"#5b8DEF"}"##,
         ),
         (
             Mutation::ListUpdate,
@@ -1679,6 +1683,9 @@ fn malformed_list_write_inputs_are_refused_before_any_http() {
         }
     }
     cases.push((Mutation::ListDelete, "label", json!("Groceries")));
+    for color in ["blue", "#5B8DE", "#5B8DEF0", "#5B8DEG", "5B8DEF"] {
+        cases.push((Mutation::ListCreate, "color", json!(color)));
+    }
     for (write, field, value) in cases {
         let mut data = write_input(write);
         data[field] = value.clone();
@@ -2339,10 +2346,10 @@ fn each_task_write_sends_one_request_with_its_exact_method_uri_headers_and_json_
         ),
         (
             Mutation::TaskCreate,
-            json!({"frameId":"frame-test", "summary":"Feed the cat"}),
+            json!({"frameId":"frame-test", "summary":"Feed the cat", "categoryId":"category-7"}),
             "POST",
             base.to_owned(),
-            br#"{"summary":"Feed the cat"}"#,
+            br#"{"summary":"Feed the cat","category_id":"category-7"}"#,
         ),
         (
             Mutation::TaskUpdate,
@@ -2623,5 +2630,88 @@ fn task_write_commands_propose_exact_inputs_and_refuse_invalid_or_repeated_flags
             "invalid argv accepted: {argv:?}"
         );
         assert!(!format!("{outcome:?}").contains("secret-sentinel"));
+    }
+}
+
+fn run_words(words: &[&str]) -> dekopon_provider_sdk::CommandRunOutcome {
+    let argv: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
+    provider::command::<SkylightPrivate>(&argv, false)
+}
+
+#[test]
+fn refused_adds_say_what_is_missing_and_offset_z_and_dates_are_sent_as_given() {
+    use dekopon_provider_sdk::CommandRunOutcome::{Failed, Proposed, Rendered};
+    let add = ["event-add", "--frame", "x", "--summary", "a"];
+    let update = ["event-update", "--frame", "x", "--event", "y"];
+    for command in [add, update] {
+        for flag in ["--starts-at", "--ends-at"] {
+            let run = |time| run_words(&[&command[..], &[flag, time]].concat());
+            let Failed { error } = run("2027-01-05T15:00:00") else {
+                panic!("{command:?} {flag} accepted a clock time without an offset");
+            };
+            assert!(error.message.contains("-05:00"), "{}", error.message);
+            for time in [
+                "2027-01-05T15:00:00-05:00",
+                "2027-01-05T15:00:00Z",
+                "2027-01-05",
+            ] {
+                let Proposed { input, .. } = run(time) else {
+                    panic!("{command:?} {flag} {time} was refused");
+                };
+                let write = if command == add {
+                    Mutation::EventCreate
+                } else {
+                    Mutation::EventUpdate
+                };
+                let body: Value =
+                    serde_json::from_slice(&write.body(&input).unwrap().unwrap()).unwrap();
+                assert_eq!(body[flag[2..].replace('-', "_")], time);
+            }
+        }
+    }
+    let list = ["list-create", "--frame", "x", "--label", "a"];
+    let Failed { error } = run_words(&[&list[..], &["--color", "blue"]].concat()) else {
+        panic!("list-create accepted a color name");
+    };
+    assert!(error.message.contains("#RRGGBB"), "{}", error.message);
+    let chore = ["chore-add", "--frame", "x", "--summary", "a"];
+    for (command, missing) in [
+        (list, "--color <#RRGGBB>"),
+        (chore, "--category <CATEGORY>"),
+    ] {
+        let Rendered { stderr, status, .. } = run_words(&command) else {
+            panic!("{command:?} accepted without {missing}");
+        };
+        assert_eq!(status, 2);
+        let usage = stderr.lines().find(|line| line.starts_with("Usage:"));
+        assert!(usage.unwrap().contains(missing), "{stderr}");
+    }
+}
+
+#[test]
+fn every_help_example_runs_as_printed() {
+    use dekopon_provider_sdk::CommandRunOutcome::{Proposed, Rendered};
+    for (command, count) in [("event-add", 2), ("list-create", 1), ("chore-add", 1)] {
+        let Rendered { stdout, status, .. } = run_words(&[command, "--help"]) else {
+            panic!("{command} --help did not render");
+        };
+        assert_eq!(status, 0);
+        let examples: Vec<Vec<&str>> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("  skylight "))
+            .map(|line| {
+                line.split(' ')
+                    .map(|word| word.trim_matches('\''))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(examples.len(), count, "{stdout}");
+        for example in examples {
+            assert_eq!(example[0], command);
+            assert!(
+                matches!(run_words(&example), Proposed { .. }),
+                "{example:?}"
+            );
+        }
     }
 }
