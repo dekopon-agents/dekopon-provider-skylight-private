@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.0] - 2026-12-25
+
+### Changed
+
+- `list-create` requires `--color '#RRGGBB'` and `chore-add` requires `--category`, because Skylight answers 422 without them.
+- `COMMAND --help` lists one command's flags, with a working example for `event-add`, `list-create` and `chore-add`.
+
+### Fixed
+
+- A clock time without `Z` or an offset is refused before the request. Skylight read it as UTC, whatever `--tz` said.
+- When Skylight refuses the input (422), the error says that nothing changed and where to look.
+
 ## [0.9.2] - 2026-12-15
 
 ### Changed
