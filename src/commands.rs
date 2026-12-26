@@ -1,5 +1,9 @@
 //! Pure CLI parsing: no HTTP or piped data is read before broker authorization.
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser, Subcommand,
+    builder::{PossibleValue, TypedValueParser},
+    error::ErrorKind,
+};
 use dekopon_provider_sdk::provider::{Capability, Proposal, Usage};
 
 use crate::{
@@ -20,6 +24,33 @@ use crate::{
 pub struct Args {
     #[command(subcommand)]
     command: Command,
+}
+
+/// The fixed words a flag takes, shared with the input schema. clap's own word check repeats the
+/// refused value; this one names only the flag and its words.
+#[derive(Clone)]
+struct OneOf(&'static [&'static str]);
+
+impl TypedValueParser for OneOf {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<String, clap::Error> {
+        if let Some(word) = self.0.iter().find(|word| value == **word) {
+            return Ok((*word).to_owned());
+        }
+        let flag = arg.and_then(clap::Arg::get_long).unwrap_or_default();
+        let message = format!("--{flag} takes {}", self.0.join(" or "));
+        Err(cmd.clone().error(ErrorKind::InvalidValue, message))
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(self.0.iter().map(PossibleValue::new)))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -79,27 +110,32 @@ enum Command {
     Events {
         #[arg(long)]
         frame: String,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         from: String,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         to: String,
         #[arg(long)]
         tz: String,
-        #[arg(long)]
+        /// One value, given whole with its commas.
+        #[arg(long, value_parser = OneOf(&[household::EVENT_INCLUDE]))]
         include: Option<String>,
     },
     Tasks {
         #[arg(long)]
         frame: String,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         after: String,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         before: String,
         #[arg(long)]
         include_late: Option<bool>,
         #[arg(long)]
         include_up_for_grabs: Option<bool>,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&[household::TASK_FILTER]))]
         filter: Option<String>,
     },
     Lists {
@@ -131,7 +167,7 @@ Examples:
         /// A date, or a clock time with Z or an offset: 2027-01-05T15:00:00-05:00.
         #[arg(long, value_name = "TIME")]
         starts_at: Option<String>,
-        /// A date, or a clock time with Z or an offset.
+        /// A date, or a clock time with Z or an offset: 2027-01-05T16:00:00-05:00.
         #[arg(long, value_name = "TIME")]
         ends_at: Option<String>,
         #[arg(long)]
@@ -155,7 +191,7 @@ Examples:
         /// A date, or a clock time with Z or an offset: 2027-01-05T15:00:00-05:00.
         #[arg(long, value_name = "TIME")]
         starts_at: Option<String>,
-        /// A date, or a clock time with Z or an offset.
+        /// A date, or a clock time with Z or an offset: 2027-01-05T16:00:00-05:00.
         #[arg(long, value_name = "TIME")]
         ends_at: Option<String>,
         #[arg(long)]
@@ -188,7 +224,7 @@ Examples:
         item: String,
         #[arg(long)]
         label: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::ITEM_STATUSES))]
         status: Option<String>,
         #[arg(long)]
         position: Option<u64>,
@@ -200,7 +236,7 @@ Examples:
         list: String,
         #[arg(long)]
         item: String,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::ITEM_STATUSES))]
         status: Option<String>,
     },
     ListItemDelete {
@@ -222,7 +258,7 @@ Example:
         label: String,
         #[arg(long, value_name = "#RRGGBB")]
         color: String,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::LIST_KINDS))]
         kind: Option<String>,
     },
     ListUpdate {
@@ -234,7 +270,7 @@ Example:
         label: Option<String>,
         #[arg(long)]
         color: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::LIST_KINDS))]
         kind: Option<String>,
     },
     ListDelete {
@@ -286,6 +322,7 @@ Example:
         frame: String,
         #[arg(long)]
         summary: String,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         start: Option<String>,
         #[arg(long)]
@@ -302,7 +339,7 @@ Example:
         up_for_grabs: Option<bool>,
         #[arg(long)]
         emoji: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::TASK_STATUSES))]
         status: Option<String>,
     },
     ChoreUpdate {
@@ -312,11 +349,12 @@ Example:
         chore: String,
         #[arg(long)]
         summary: Option<String>,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         start: Option<String>,
         #[arg(long)]
         reward_points: Option<u64>,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::TASK_STATUSES))]
         status: Option<String>,
         #[arg(long)]
         category: Option<String>,
@@ -328,8 +366,9 @@ Example:
         frame: String,
         #[arg(long)]
         chore: String,
-        #[arg(long)]
+        #[arg(long, value_parser = OneOf(&household::TASK_STATUSES))]
         status: Option<String>,
+        /// A date, like 2027-01-05.
         #[arg(long)]
         instance_date: Option<String>,
         #[arg(long)]
