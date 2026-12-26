@@ -2715,3 +2715,117 @@ fn every_help_example_runs_as_printed() {
         }
     }
 }
+
+#[test]
+fn flags_with_fixed_words_name_them_in_help_and_refusal_and_match_the_schema() {
+    use dekopon_provider_sdk::CommandRunOutcome::{Proposed, Rendered};
+    let events = "events --frame x --from 2027-01-05 --to 2027-01-06 --tz UTC";
+    let tasks = "tasks --frame x --after 2027-01-05 --before 2027-01-05";
+    let include = "categories,calendar_account,event_notification_setting";
+    let kinds = &["shopping", "to_do"][..];
+    let item = &["completed", "pending"][..];
+    let chore = &["pending", "complete"][..];
+    let cases = [
+        (events, "--include", &[include][..], "categories"),
+        (tasks, "--filter", &["linked_to_profile"], "all"),
+        (
+            "list-create --frame x --label a --color #5B8DEF",
+            "--kind",
+            kinds,
+            "todo",
+        ),
+        ("list-update --frame x --list y", "--kind", kinds, "todo"),
+        (
+            "list-item-update --frame x --list y --item z",
+            "--status",
+            item,
+            "complete",
+        ),
+        (
+            "list-item-complete --frame x --list y --item z",
+            "--status",
+            item,
+            "done",
+        ),
+        (
+            "chore-add --frame x --summary a --category c",
+            "--status",
+            chore,
+            "done",
+        ),
+        (
+            "chore-update --frame x --chore y",
+            "--status",
+            chore,
+            "completed",
+        ),
+        ("chore-complete --frame x --chore y", "--status", chore, ""),
+    ];
+    let manifest = provider::manifest::<SkylightPrivate>().unwrap();
+    let schema_lists = manifest
+        .capabilities
+        .iter()
+        .filter_map(|capability| capability.input_schema["properties"].as_object())
+        .flat_map(serde_json::Map::values)
+        .filter(|property| property.get("enum").is_some())
+        .count();
+    assert_eq!(schema_lists, cases.len(), "a fixed list has no case here");
+    for (command, flag, words, wrong) in cases {
+        let command: Vec<&str> = command.split(' ').collect();
+        let run = |word| run_words(&[&command[..], &[flag, word]].concat());
+        let Rendered { stdout: help, .. } = run_words(&[command[0], "--help"]) else {
+            panic!("{command:?} --help did not render");
+        };
+        let line = help.lines().find(|line| line.contains(flag)).unwrap();
+        let listed = format!("[possible values: {}]", words.join(", "));
+        assert!(line.contains(&listed), "{help}");
+        for word in words {
+            let Proposed {
+                capability, input, ..
+            } = run(word)
+            else {
+                panic!("{command:?} {flag} {word} was refused");
+            };
+            assert_eq!(input[&flag[2..]], *word);
+            let schema = manifest.capabilities.iter().find(|c| c.id == capability);
+            let property = &schema.unwrap().input_schema["properties"][&flag[2..]];
+            assert_eq!(property["enum"], json!(words));
+        }
+        for wrong in [wrong, "secret-sentinel"] {
+            let Rendered { stderr, status, .. } = run(wrong) else {
+                panic!("{command:?} {flag} {wrong} was not refused as usage");
+            };
+            assert_eq!(status, 2);
+            let refusal = format!("error: {flag} takes {}", words.join(" or "));
+            assert_eq!(stderr.lines().next(), Some(refusal.as_str()));
+            assert!(!stderr.contains("secret-sentinel"));
+        }
+    }
+}
+
+#[test]
+fn every_date_flag_shows_an_example_date() {
+    use dekopon_provider_sdk::CommandRunOutcome::Rendered;
+    for (command, flags) in [
+        ("events", &["--from", "--to"][..]),
+        ("tasks", &["--after", "--before"]),
+        ("event-add", &["--starts-at", "--ends-at"]),
+        ("event-update", &["--starts-at", "--ends-at"]),
+        ("chore-add", &["--start"]),
+        ("chore-update", &["--start"]),
+        ("chore-complete", &["--instance-date"]),
+    ] {
+        let Rendered { stdout, .. } = run_words(&[command, "--help"]) else {
+            panic!("{command} --help did not render");
+        };
+        for flag in flags {
+            let option = format!("{flag} <");
+            assert!(
+                stdout.lines().any(|line| {
+                    line.trim_start().starts_with(&option) && line.contains("2027-01-05")
+                }),
+                "{flag}: {stdout}"
+            );
+        }
+    }
+}

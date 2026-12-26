@@ -74,7 +74,7 @@ pub struct EventsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["categories,calendar_account,event_notification_setting"]))]
+    #[schemars(with = "String", extend("enum" = [EVENT_INCLUDE]))]
     include: Option<String>,
 }
 impl EventsInput {
@@ -123,7 +123,7 @@ pub struct TasksInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["linked_to_profile"], "default" = "linked_to_profile"))]
+    #[schemars(with = "String", extend("enum" = [TASK_FILTER], "default" = TASK_FILTER))]
     filter: Option<String>,
 }
 impl TasksInput {
@@ -195,8 +195,8 @@ pub(crate) const MEDIA_READS: [Read; 9] = [
     Read::MonthInReviews,
 ];
 const MAX_RECORDS: usize = 64;
-const EVENT_INCLUDE: &str = "categories,calendar_account,event_notification_setting";
-const TASK_FILTER: &str = "linked_to_profile";
+pub(crate) const EVENT_INCLUDE: &str = "categories,calendar_account,event_notification_setting";
+pub(crate) const TASK_FILTER: &str = "linked_to_profile";
 
 impl Read {
     #[cfg(test)]
@@ -738,7 +738,7 @@ pub struct ItemUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["completed", "pending"]))]
+    #[schemars(with = "String", extend("enum" = ITEM_STATUSES))]
     status: Option<String>,
     #[serde(
         default,
@@ -782,7 +782,7 @@ pub struct ItemCompleteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["completed", "pending"], "default" = "completed"))]
+    #[schemars(with = "String", extend("enum" = ITEM_STATUSES, "default" = ITEM_COMPLETED))]
     status: Option<String>,
 }
 impl ItemCompleteInput {
@@ -841,7 +841,7 @@ pub struct ListCreateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["shopping", "to_do"]))]
+    #[schemars(with = "String", extend("enum" = LIST_KINDS))]
     kind: Option<String>,
 }
 impl ListCreateInput {
@@ -891,7 +891,7 @@ pub struct ListUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["shopping", "to_do"]))]
+    #[schemars(with = "String", extend("enum" = LIST_KINDS))]
     kind: Option<String>,
 }
 impl ListUpdateInput {
@@ -1081,7 +1081,7 @@ pub struct TaskCreateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["pending", "complete"]))]
+    #[schemars(with = "String", extend("enum" = TASK_STATUSES))]
     status: Option<String>,
 }
 impl TaskCreateInput {
@@ -1147,7 +1147,7 @@ pub struct TaskUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["pending", "complete"]))]
+    #[schemars(with = "String", extend("enum" = TASK_STATUSES))]
     status: Option<String>,
     #[serde(
         default,
@@ -1205,7 +1205,7 @@ pub struct TaskCompleteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_text"
     )]
-    #[schemars(with = "String", extend("enum" = ["complete", "pending"], "default" = "complete"))]
+    #[schemars(with = "String", extend("enum" = TASK_STATUSES, "default" = "complete"))]
     status: Option<String>,
     #[serde(
         default,
@@ -1582,7 +1582,7 @@ impl Mutation {
             let path = format!("{base}/{}", selector("itemId")?);
             let status = match text("status")? {
                 None if self == Self::ItemComplete => Some(ITEM_COMPLETED),
-                Some(status @ (ITEM_COMPLETED | ITEM_PENDING)) => Some(status),
+                Some(status) if ITEM_STATUSES.contains(&status) => Some(status),
                 None => None,
                 Some(_) => return Err(invalid_household_input()),
             };
@@ -1721,8 +1721,8 @@ impl Mutation {
     }
 }
 
-const LIST_KINDS: [&str; 2] = ["shopping", "to_do"];
-const TASK_STATUSES: [&str; 2] = ["pending", "complete"];
+pub(crate) const LIST_KINDS: [&str; 2] = ["shopping", "to_do"];
+pub(crate) const TASK_STATUSES: [&str; 2] = ["pending", "complete"];
 const MAX_REWARD_POINTS: u64 = 1_000;
 
 /// Builds a task body from an input whose keys `request` already checked against `fields`.
@@ -1801,7 +1801,7 @@ fn valid_hex_color(value: &str) -> bool {
 }
 
 const ITEM_COMPLETED: &str = "completed";
-const ITEM_PENDING: &str = "pending";
+pub(crate) const ITEM_STATUSES: [&str; 2] = [ITEM_COMPLETED, "pending"];
 
 fn encode<T: Serialize>(body: &T) -> Result<Vec<u8>, ProviderError> {
     serde_json::to_vec(body).map_err(|_| invalid_household_input())

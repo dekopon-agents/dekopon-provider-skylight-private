@@ -133,8 +133,9 @@ access; the component replay requires `DEKOPON_PROVIDER_COMPONENT` and never sil
 Selectors and date/zone values are required strings; optional inclusion flags are typed as above. Flags can be reordered. Only `event-add`'s `--category` and `--rrule`, and `chore-add`'s `--rrule`, may repeat: each occurrence adds one array element, at most 16. Every other flag may appear once; no positional IDs,
 `--flag=value`, implicit frame, stdin JSON, or transport escape hatch is accepted.
 Unknown/missing/duplicate flags and invalid values return a sanitized usage error, exit 2.
-`COMMAND --help` lists one command's flags; for `event-add`, `list-create` and `chore-add` it also
-shows an example that works.
+`COMMAND --help` lists one command's flags, with the words a flag takes when its list is fixed; for
+`event-add`, `list-create` and `chore-add` it also shows an example that works. Any other word is
+refused with the flag and its words, for example `--status takes pending or complete`.
 Piped input is ignored. Every input schema has `additionalProperties:false`; duplicate wire JSON
 members fail closed. Account/frames still reject every selector and flag. The SDK `clap` feature
 remains off. Proposals undergo the same constraint/Cedar/broker authorization as direct invocation;
