@@ -1912,16 +1912,28 @@ fn safe_segment(value: &str) -> Result<(), ProviderError> {
 }
 
 fn encode_query(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             encoded.push(char::from(byte));
         } else {
-            use std::fmt::Write;
-            write!(encoded, "%{byte:02X}").expect("write to string");
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
         }
     }
     encoded
+}
+
+#[test]
+fn encode_query_preserves_unreserved_bytes_and_escapes_utf8_in_uppercase() {
+    let unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    assert_eq!(encode_query(unreserved), unreserved);
+    assert_eq!(
+        encode_query("a/+,% \né🦀"),
+        "a%2F%2B%2C%25%20%0A%C3%A9%F0%9F%A6%80"
+    );
 }
 
 /// Gregorian date validation without a clock, timezone database or local-time assumptions.
@@ -2579,7 +2591,7 @@ impl<A: Attrs, R: Rels> Resource<A, R> {
             };
             record
                 .as_object_mut()
-                .expect("typed projection object")
+                .ok_or_else(invalid_response)?
                 .retain(|key, _| {
                     fields.contains(&key.as_str())
                         || matches!(key.as_str(), "attributesCoverage" | "textTruncated")
@@ -2747,7 +2759,7 @@ fn decode<A: Attrs, IA: Attrs, IR: Rels>(
                     if matches!(kind, ProjectionKind::Media) {
                         record
                             .as_object_mut()
-                            .expect("typed projection object")
+                            .ok_or_else(invalid_response)?
                             .retain(|key, _| key == "id" || key == "type");
                     }
                     Ok(record)
