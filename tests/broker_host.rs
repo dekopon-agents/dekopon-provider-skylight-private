@@ -22,6 +22,8 @@ use dekopon_http_host::{LoopbackHttpsPin, PolicyViolation};
 use dekopon_provider_sdk::EffectKind;
 use serde_json::{Value, json};
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 fn limits() -> BrokerHostLimits {
     BrokerHostLimits {
         max_memory_bytes: 32 * 1024 * 1024,
@@ -36,15 +38,15 @@ fn limits() -> BrokerHostLimits {
     }
 }
 
-fn component() -> PathBuf {
+fn component() -> TestResult<PathBuf> {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("build the component first")
-        .into()
+        .map(PathBuf::from)
+        .ok_or_else(|| "build the component and set DEKOPON_PROVIDER_COMPONENT".into())
 }
 
 #[test]
-fn sdk_component_fits_one_mib_and_preserves_broker_resource_limits() {
-    let bytes = std::fs::metadata(component())
+fn sdk_component_fits_one_mib_and_preserves_broker_resource_limits() -> TestResult {
+    let bytes = std::fs::metadata(component()?)
         .expect("built component")
         .len();
     assert!(
@@ -60,12 +62,13 @@ fn sdk_component_fits_one_mib_and_preserves_broker_resource_limits() {
     assert_eq!(limits.max_http_request_bytes, 4096);
     assert_eq!(limits.max_http_response_bytes, 262_144);
     assert_eq!(limits.max_timeout, Duration::from_secs(10));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn real_component_fuel_exhaustion_refuses_even_description_before_http() {
+async fn real_component_fuel_exhaustion_refuses_even_description_before_http() -> TestResult {
     let error = match BrokerProviderRegistry::load(
-        [component()],
+        [component()?],
         BrokerHostLimits {
             fuel: 1,
             ..limits()
@@ -79,6 +82,7 @@ async fn real_component_fuel_exhaustion_refuses_even_description_before_http() {
     assert!(matches!(error, BrokerHostError::Instantiate { .. }));
     assert!(format!("{error:?}").contains("all fuel consumed"));
     // The broker never constructed an authorized invocation or connected to a host.
+    Ok(())
 }
 fn grant(authority: &str, method: &str, bytes: u64) -> ExecutionConstraints {
     ExecutionConstraints {
@@ -101,34 +105,31 @@ fn authorized(
     capability: &str,
     input: Value,
     constraints: ExecutionConstraints,
-) -> AuthorizedInvocation {
+) -> TestResult<AuthorizedInvocation> {
     let proposal = ProposedInvocation::new(
-        "skylight-test-invocation".parse::<InvocationId>().unwrap(),
-        capability.parse().unwrap(),
+        "skylight-test-invocation".parse::<InvocationId>()?,
+        capability.parse()?,
         Actor::Agent {
-            agent: "skylight-test-agent".parse::<AgentId>().unwrap(),
+            agent: "skylight-test-agent".parse::<AgentId>()?,
         },
-        "5ce1a6207e57000000000000decafbad"
-            .parse::<TraceId>()
-            .unwrap(),
+        "5ce1a6207e57000000000000decafbad".parse::<TraceId>()?,
         input,
     );
-    AuthorizationGate::new()
-        .authorize(
-            proposal,
-            "skylight-private".parse().unwrap(),
-            "skylight-test-decision".to_owned(),
-            "skylight-test-broker".parse::<PrincipalId>().unwrap(),
-            // The broker requires a 64-hex-digit policy digest; a synthetic one, as the testkit uses.
-            "a".repeat(64),
-            constraints,
-        )
-        .unwrap()
+    Ok(AuthorizationGate::new().authorize(
+        proposal,
+        "skylight-private".parse()?,
+        "skylight-test-decision".to_owned(),
+        "skylight-test-broker".parse::<PrincipalId>()?,
+        // The broker requires a 64-hex-digit policy digest; a synthetic one, as the testkit uses.
+        "a".repeat(64),
+        constraints,
+    )?)
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_secret() {
-    let registry = BrokerProviderRegistry::load([component()], limits())
+async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_secret() -> TestResult
+{
+    let registry = BrokerProviderRegistry::load([component()?], limits())
         .await
         .unwrap();
     let cases = [
@@ -216,7 +217,7 @@ async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_s
         ] {
             let failure = registry
                 .invoke(
-                    authorized(capability, input.clone(), grant(host, method, bytes)),
+                    authorized(capability, input.clone(), grant(host, method, bytes))?,
                     None,
                     AssetInputs::default(),
                 )
@@ -253,7 +254,7 @@ async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_s
         };
         let failure = registry
             .invoke_with_test_imports(
-                authorized(capability, input, grant(&authority, "GET", 4096)),
+                authorized(capability, input, grant(&authority, "GET", 4096))?,
                 ChatSlotValues::default(),
                 AssetInputs::default(),
                 Some(&imports),
@@ -280,6 +281,7 @@ async fn each_read_requires_the_exact_host_method_budget_and_destination_bound_s
         assert_eq!(failure.http_calls[0].status, None);
         assert!(!format!("{failure:?}").contains("synthetic-credential-sentinel"));
     }
+    Ok(())
 }
 
 const EVENTS_TARGET: &str = "/skylight/api/frames/frame-test/calendar_events";
@@ -429,37 +431,38 @@ struct Captured {
 fn loopback_consumer(
     status: &'static str,
     body: &'static str,
-) -> (TcpListener, JoinHandle<Captured>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let server = listener.try_clone().unwrap();
-    let handle = std::thread::spawn(move || {
-        let (mut stream, _) = server.accept().unwrap();
+) -> std::io::Result<(TcpListener, JoinHandle<TestResult<Captured>>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let server = listener.try_clone()?;
+    let handle = std::thread::spawn(move || -> TestResult<Captured> {
+        let (mut stream, _) = server.accept()?;
         let mut bytes = Vec::new();
         let mut chunk = [0; 4096];
         let head_end = loop {
-            let read = stream.read(&mut chunk).unwrap();
+            let read = stream.read(&mut chunk)?;
             assert!(read > 0, "request ended before its headers");
             bytes.extend_from_slice(&chunk[..read]);
             if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
                 break end;
             }
         };
-        let head = String::from_utf8(bytes[..head_end].to_vec()).unwrap();
+        let head = std::str::from_utf8(&bytes[..head_end])?;
         let mut lines = head.split("\r\n");
-        let request_line = lines.next().unwrap().to_owned();
-        let headers: Vec<(String, String)> = lines
-            .map(|line| {
-                let (name, value) = line.split_once(':').unwrap();
-                (name.trim().to_ascii_lowercase(), value.trim().to_owned())
-            })
-            .collect();
+        let request_line = lines.next().ok_or("missing request line")?.to_owned();
+        let mut headers = Vec::new();
+        for line in lines {
+            let (name, value) = line.split_once(':').ok_or("malformed request header")?;
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        }
         let length = headers
             .iter()
             .find(|(name, _)| name == "content-length")
-            .map_or(0, |(_, value)| value.parse::<usize>().unwrap());
+            .map(|(_, value)| value.parse::<usize>())
+            .transpose()?
+            .unwrap_or(0);
         let mut body_bytes = bytes[head_end + 4..].to_vec();
         while body_bytes.len() < length {
-            let read = stream.read(&mut chunk).unwrap();
+            let read = stream.read(&mut chunk)?;
             assert!(read > 0, "request ended before its body");
             body_bytes.extend_from_slice(&chunk[..read]);
         }
@@ -467,21 +470,24 @@ fn loopback_consumer(
             stream,
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
-        Captured {
+        )?;
+        Ok(Captured {
             request_line,
             headers,
             body: body_bytes,
-        }
+        })
     });
-    (listener, handle)
+    Ok((listener, handle))
 }
 
-fn loopback_grant(port: u16, method: &str) -> ExecutionConstraints {
+fn loopback_grant(port: u16, method: &str) -> TestResult<ExecutionConstraints> {
     let mut constraints = grant(&format!("127.0.0.1:{port}"), method, 4096);
-    constraints.http.as_mut().unwrap().allow_plaintext_loopback = true;
     constraints
+        .http
+        .as_mut()
+        .ok_or("missing HTTP grant")?
+        .allow_plaintext_loopback = true;
+    Ok(constraints)
 }
 
 /// Invokes the built component with captured stdout, as the broker would for an agent.
@@ -491,15 +497,16 @@ async fn invoke_loopback(
     input: Value,
     constraints: ExecutionConstraints,
     port: u16,
-) -> (
+) -> TestResult<(
     Result<BrokerInvocationOutput, BrokerInvocationFailure>,
     Vec<u8>,
-) {
-    let (host_end, mut reader) = UnixStream::pair().unwrap();
-    let stdout = std::thread::spawn(move || {
+)> {
+    let invocation = authorized(capability, input, constraints)?;
+    let (host_end, mut reader) = UnixStream::pair()?;
+    let stdout = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).unwrap();
-        bytes
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
     });
     let imports = TestImports {
         settings: Some(json!({"baseUrl":format!("http://127.0.0.1:{port}/skylight")}).to_string()),
@@ -507,7 +514,7 @@ async fn invoke_loopback(
     };
     let result = registry
         .invoke_with_test_imports(
-            authorized(capability, input, constraints),
+            invocation,
             ChatSlotValues::default(),
             AssetInputs {
                 streams: Some(Streams {
@@ -519,40 +526,45 @@ async fn invoke_loopback(
             Some(&imports),
         )
         .await;
-    (result, stdout.join().unwrap())
+    let bytes = match stdout.join() {
+        Ok(bytes) => bytes?,
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    Ok((result, bytes))
 }
 
-fn assert_no_connection(listener: &TcpListener) {
-    listener.set_nonblocking(true).unwrap();
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock,
-        "the consumer saw a connection"
-    );
+fn assert_no_connection(listener: &TcpListener) -> std::io::Result<()> {
+    listener.set_nonblocking(true)?;
+    match listener.accept() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(std::io::Error::other("the consumer saw a connection")),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn smoke_the_built_component_posts_the_exact_event_body_and_a_get_only_grant_refuses_it() {
-    let registry = BrokerProviderRegistry::load([component()], limits())
+async fn smoke_the_built_component_posts_the_exact_event_body_and_a_get_only_grant_refuses_it()
+-> TestResult {
+    let registry = BrokerProviderRegistry::load([component()?], limits())
         .await
         .unwrap();
     let capability = "skylight-private.calendar.events.create";
     let (listener, consumer) = loopback_consumer(
         "201 Created",
         r#"{"data":{"id":"event-synthetic","type":"calendar_event","attributes":{"summary":"Dentist"}}}"#,
-    );
+    )?;
     let port = listener.local_addr().unwrap().port();
     let (result, stdout) = invoke_loopback(
         &registry,
         capability,
         create_input(),
-        loopback_grant(port, "POST"),
+        loopback_grant(port, "POST")?,
         port,
     )
-    .await;
+    .await?;
     let output = result.expect("a POST-only grant accepts the create");
-    let captured = consumer.join().unwrap();
-    assert_no_connection(&listener);
+    let captured = consumer.join().unwrap()?;
+    assert_no_connection(&listener)?;
     assert_eq!(output.http_calls.len(), 1);
     assert_eq!(output.http_calls[0].method, "POST");
     assert_eq!(output.http_calls[0].status, Some(201));
@@ -607,10 +619,10 @@ async fn smoke_the_built_component_posts_the_exact_event_body_and_a_get_only_gra
         &registry,
         capability,
         create_input(),
-        loopback_grant(port, "GET"),
+        loopback_grant(port, "GET")?,
         port,
     )
-    .await;
+    .await?;
     let failure = result.expect_err("a GET-only grant refuses the create");
     assert!(
         matches!(
@@ -624,12 +636,14 @@ async fn smoke_the_built_component_posts_the_exact_event_body_and_a_get_only_gra
         failure.error
     );
     assert!(failure.http_calls.is_empty());
-    assert_no_connection(&listener);
+    assert_no_connection(&listener)?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_write_runs_only_under_its_exact_method_and_never_under_a_get_only_grant() {
-    let registry = BrokerProviderRegistry::load([component()], limits())
+async fn each_write_runs_only_under_its_exact_method_and_never_under_a_get_only_grant() -> TestResult
+{
+    let registry = BrokerProviderRegistry::load([component()?], limits())
         .await
         .unwrap();
     let manifest = registry.manifests().next().unwrap();
@@ -650,7 +664,7 @@ async fn each_write_runs_only_under_its_exact_method_and_never_under_a_get_only_
                         capability,
                         input.clone(),
                         grant("app.ourskylight.com", other, 4096),
-                    ),
+                    )?,
                     None,
                     AssetInputs::default(),
                 )
@@ -669,18 +683,18 @@ async fn each_write_runs_only_under_its_exact_method_and_never_under_a_get_only_
             );
             assert!(failure.http_calls.is_empty(), "{capability} under {other}");
         }
-        let (listener, consumer) = loopback_consumer("204 No Content", "");
+        let (listener, consumer) = loopback_consumer("204 No Content", "")?;
         let port = listener.local_addr().unwrap().port();
         let (result, stdout) = invoke_loopback(
             &registry,
             capability,
             input,
-            loopback_grant(port, method),
+            loopback_grant(port, method)?,
             port,
         )
-        .await;
+        .await?;
         let output = result.unwrap_or_else(|failure| panic!("{capability}: {:?}", failure.error));
-        let captured = consumer.join().unwrap();
+        let captured = consumer.join().unwrap()?;
         assert_eq!(output.http_calls.len(), 1);
         assert_eq!(captured.request_line, format!("{method} {target} HTTP/1.1"));
         assert!(
@@ -693,6 +707,7 @@ async fn each_write_runs_only_under_its_exact_method_and_never_under_a_get_only_
             json!({"ok": true})
         );
     }
+    Ok(())
 }
 
 /// The nine media reads, each with its input, the exact target the consumer must see (with the
@@ -776,24 +791,25 @@ fn media_reads() -> [(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_media_read_sends_one_exact_get_to_its_prefixed_route_with_no_guest_credential() {
-    let registry = BrokerProviderRegistry::load([component()], limits())
+async fn each_media_read_sends_one_exact_get_to_its_prefixed_route_with_no_guest_credential()
+-> TestResult {
+    let registry = BrokerProviderRegistry::load([component()?], limits())
         .await
         .unwrap();
     for (capability, input, target, answer, key) in media_reads() {
-        let (listener, consumer) = loopback_consumer("200 OK", answer);
+        let (listener, consumer) = loopback_consumer("200 OK", answer)?;
         let port = listener.local_addr().unwrap().port();
         let (result, stdout) = invoke_loopback(
             &registry,
             capability,
             input,
-            loopback_grant(port, "GET"),
+            loopback_grant(port, "GET")?,
             port,
         )
-        .await;
+        .await?;
         let output = result.unwrap_or_else(|failure| panic!("{capability}: {:?}", failure.error));
-        let captured = consumer.join().unwrap();
-        assert_no_connection(&listener);
+        let captured = consumer.join().unwrap()?;
+        assert_no_connection(&listener)?;
         assert_eq!(output.http_calls.len(), 1, "{capability}");
         assert_eq!(output.http_calls[0].method, "GET", "{capability}");
         assert_eq!(output.http_calls[0].status, Some(200), "{capability}");
@@ -813,4 +829,5 @@ async fn each_media_read_sends_one_exact_get_to_its_prefixed_route_with_no_guest
         let projected: Value = serde_json::from_slice(&stdout).unwrap();
         assert!(!projected[key].is_null(), "{capability}: {projected}");
     }
+    Ok(())
 }
