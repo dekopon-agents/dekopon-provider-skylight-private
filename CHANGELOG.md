@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.12.0] - 2026-12-28
+
+- Preserve household query encoding under strict panic checks (#40)
+
+## [0.11.0] - 2026-12-26
+
+- fix: name the words --kind, --status, --include and --filter take, in help and in the refusal (#39)
+- Release from main, without a pull request (#38)
+
 ## [0.10.0] - 2026-12-25
 
 ### Changed
