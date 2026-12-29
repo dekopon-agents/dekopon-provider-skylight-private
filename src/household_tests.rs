@@ -391,12 +391,20 @@ fn household_count_text_byte_response_limits_and_sanitized_statuses() {
     let output = invoke(Read::Lists, json!({"data":records})).unwrap();
     assert_eq!(output["lists"].as_array().unwrap().len(), 64);
     assert_eq!(output["lists"][0]["id"], "000");
+    assert_eq!(output["recordsOmitted"], 6);
+    assert!(output.get("hint").is_none());
+    let media = invoke(Read::Messages, json!({"data":records})).unwrap();
+    assert_eq!(media["recordsOmitted"], 6);
+    assert!(media.get("hint").is_none());
     assert_eq!(output["truncated"], true);
     assert!(output["lists"][0]["label"].as_str().unwrap().ends_with('…'));
     let records: Vec<_> = (0..64).map(|i|json!({"id":format!("{i:03}{}","\0".repeat(125)),"attributes":{"summary":"\0".repeat(256),"starts_at":"\0".repeat(256),"ends_at":"\0".repeat(256)}})).collect();
     // Large escaping can consume the response budget as well; choose a response-bounded subset.
     let output = invoke(Read::Events, json!({"data":&records[..40]})).unwrap();
-    assert!(output["events"].as_array().unwrap().len() < 40);
+    let retained = output["events"].as_array().unwrap().len();
+    assert!(retained < 40);
+    assert_eq!(output["recordsOmitted"], 40 - retained);
+    assert_eq!(output["hint"], "ask for fewer days");
     assert_eq!(output["truncated"], true);
     assert!(serde_json::to_vec(&output).unwrap().len() < MAX_COMPONENT_OUTPUT_BYTES);
     for read in READS {
@@ -418,10 +426,31 @@ fn household_count_text_byte_response_limits_and_sanitized_statuses() {
                     })
                 })
                 .unwrap_err();
-            assert_eq!(error.code(), status_error(status).code());
-            assert!(!error.message().contains("secret-sentinel"));
+            assert_eq!(error, status_error(status, false, &[]));
+            assert!(!error.to_string().contains("secret-sentinel"));
         }
     }
+}
+
+#[test]
+fn omission_count_and_hint_fit_even_when_the_first_64_events_fill_the_budget() {
+    let mut events: Vec<_> = (0..64)
+        .map(|i| json!({"id":format!("{i:02}"),"attributes":{"summary":"a"}}))
+        .collect();
+    let output = invoke(Read::Events, json!({"data":events})).unwrap();
+    let space = MAX_PROJECTED_OUTPUT_BYTES - output.to_string().len();
+    for (i, event) in events.iter_mut().enumerate() {
+        event["attributes"]["summary"] =
+            json!("a".repeat(1 + space / 64 + usize::from(i < space % 64)));
+    }
+    let full = invoke(Read::Events, json!({"data":events})).unwrap();
+    assert_eq!(full.to_string().len(), MAX_PROJECTED_OUTPUT_BYTES);
+    events.push(json!({"id":"tail"}));
+    let cut = invoke(Read::Events, json!({"data":events})).unwrap();
+    assert_eq!(cut["events"].as_array().unwrap().len(), 63);
+    assert_eq!(cut["recordsOmitted"], 2);
+    assert_eq!(cut["hint"], "ask for fewer days");
+    assert!(cut.to_string().len() <= MAX_PROJECTED_OUTPUT_BYTES);
 }
 
 #[test]
@@ -729,6 +758,8 @@ fn relationship_recurrence_and_included_tails_are_validated_before_local_bounds(
         .collect();
     let valid = invoke(Read::Tasks, json!({"data":[],"included":included})).unwrap();
     assert_eq!(valid["included"].as_array().unwrap().len(), 64);
+    assert!(valid.get("recordsOmitted").is_none());
+    assert!(valid.get("hint").is_none());
     assert_eq!(valid["truncated"], true);
     included.push(json!({"id":"tail","type":"category","attributes":{"label":false}}));
     assert!(invoke(Read::Tasks, json!({"data":[],"included":included})).is_err());
@@ -1003,6 +1034,62 @@ fn write_2xx_responses_project_the_record_or_succeed_without_one_and_never_invit
             })
             .unwrap_err();
         assert_eq!(error.code(), "unexpected-status", "read {status}");
+    }
+}
+
+#[test]
+fn writes_distinguish_uncertain_outcomes_from_connection_failures_and_refusals() {
+    use dekopon_provider_sdk::provider::HttpErrorCode::{Dns, Protocol, Timeout};
+    let unanswered =
+        "Skylight didn't answer. The change may have been made: read it before trying again.";
+    let transport = |code| {
+        Err(HttpError {
+            code,
+            message: "private-sentinel".into(),
+        })
+    };
+    let answer = |status| Ok(write_response(status, b"private-sentinel"));
+    for write in [
+        Mutation::EventCreate,
+        Mutation::EventUpdate,
+        Mutation::EventDelete,
+    ] {
+        for (result, exit, expected) in [
+            (transport(Timeout), 5, unanswered),
+            (transport(Protocol), 5, unanswered),
+            (
+                transport(Dns),
+                1,
+                "couldn't reach Skylight (dns); nothing was sent",
+            ),
+            (
+                answer(502),
+                5,
+                "Skylight answered 502. The change may have been made: read it before trying again.",
+            ),
+            (
+                answer(202),
+                5,
+                "Skylight answered 202. The change may have been made: read it before trying again.",
+            ),
+            (answer(409), 1, "Skylight refused the change (409)"),
+            (
+                answer(429),
+                75,
+                "Skylight's rate limit was reached. Wait before trying again.",
+            ),
+        ] {
+            let mut calls = 0;
+            let error = write
+                .invoke(write_input(write), |_| {
+                    calls += 1;
+                    result
+                })
+                .unwrap_err();
+            assert_eq!(calls, 1);
+            assert_eq!(error.to_string(), expected, "{write:?}");
+            assert_eq!(Failure::code(&error).status().get(), exit);
+        }
     }
 }
 
@@ -2270,6 +2357,7 @@ fn truncated_media_text_marks_the_record_and_the_output_truncated() {
         assert_eq!(many["messages"][0]["textTruncated"], true, "{field}");
         assert_eq!(many["messages"][0]["truncated"], true, "{field}");
         assert_eq!(many["truncated"], true, "{field}");
+        assert!(many.get("recordsOmitted").is_none());
         assert!(
             many["messages"][0][field]
                 .as_str()
@@ -2689,9 +2777,127 @@ fn refused_adds_say_what_is_missing_and_offset_z_and_dates_are_sent_as_given() {
 }
 
 #[test]
+fn date_and_update_refusals_match_direct_calls_before_http() {
+    use dekopon_provider_sdk::CommandRunOutcome::Failed;
+    use dekopon_provider_sdk_testkit::Native;
+    let check = |command: &str, capability: &str, input: Value, expected: &str| {
+        let Failed { error } = run_words(&command.split_whitespace().collect::<Vec<_>>()) else {
+            panic!("expected usage failure for {command}");
+        };
+        assert_eq!(error.code, "usage");
+        assert_eq!(error.message, expected);
+        let native = Native::<SkylightPrivate>::new();
+        let result = native.call(capability, &input.to_string());
+        assert_eq!(result.status, 2);
+        assert_eq!(result.stderr, format!("{expected}\n"));
+        assert!(result.stdout.is_empty());
+        assert!(native.requests().is_empty());
+    };
+    let date = "a date is a real day written like 2027-01-05";
+    let events = "--to must be 1 to 31 days after --from; for one day, use the next day";
+    let tasks = "--before must be 0 to 31 days after --after; for one day, use the same date";
+    for (end, expected) in [
+        ("2031-01-01", events),
+        ("2030-12-31", events),
+        ("2031-02-02", events),
+        ("2031-02-29", date),
+    ] {
+        check(
+            &format!("events --frame f --from 2031-01-01 --to {end} --tz UTC"),
+            Read::Events.capability(),
+            json!({"frameId":"f","dateMin":"2031-01-01","dateMax":end,"timezone":"UTC"}),
+            expected,
+        );
+    }
+    for (end, expected) in [
+        ("2030-12-31", tasks),
+        ("2031-02-02", tasks),
+        ("bad-date-sentinel", date),
+    ] {
+        check(
+            &format!("tasks --frame f --after 2031-01-01 --before {end}"),
+            Read::Tasks.capability(),
+            json!({"frameId":"f","after":"2031-01-01","before":end}),
+            expected,
+        );
+    }
+    check(
+        "chore-add --frame f --summary s --category c --start 2031-04-31",
+        Mutation::TaskCreate.capability(),
+        json!({"frameId":"f","summary":"s","categoryId":"c","start":"2031-04-31"}),
+        date,
+    );
+    check(
+        "chore-complete --frame f --chore t --instance-date bad-date-sentinel",
+        Mutation::TaskComplete.capability(),
+        json!({"frameId":"f","taskId":"t","instanceDate":"bad-date-sentinel"}),
+        date,
+    );
+    for (command, write) in [
+        ("event-update --frame x --event x", Mutation::EventUpdate),
+        ("chore-update --frame x --chore x", Mutation::TaskUpdate),
+        ("list-update --frame x --list x", Mutation::ListUpdate),
+        (
+            "category-update --frame x --category x",
+            Mutation::CategoryUpdate,
+        ),
+        (
+            "list-item-update --frame x --list x --item x",
+            Mutation::ItemUpdate,
+        ),
+    ] {
+        let mut selectors = json!({});
+        for key in write_required(write) {
+            selectors[*key] = json!("x");
+        }
+        check(
+            command,
+            write.capability(),
+            selectors,
+            "name at least one field to change",
+        );
+    }
+}
+
+#[test]
+fn read_help_explains_ranges_task_inclusion_and_pagination() {
+    use dekopon_provider_sdk::CommandRunOutcome::Rendered;
+    let help = |command| {
+        let Rendered {
+            stdout, status: 0, ..
+        } = run_words(&[command, "--help"])
+        else {
+            panic!("{command} --help did not render");
+        };
+        stdout
+    };
+    assert!(help("messages").contains("first page only"));
+    assert!(
+        help("events")
+            .contains("--to must be 1 to 31 days after --from; for one day, use the next day")
+    );
+    let tasks = help("tasks");
+    for rule in [
+        "--before must be 0 to 31 days after --after; for one day, use the same date",
+        "late tasks only with --include-late true",
+        "up-for-grabs tasks only with --include-up-for-grabs true",
+        "always requests linked_to_profile",
+    ] {
+        assert!(tasks.contains(rule), "{tasks}");
+    }
+}
+
+#[test]
 fn every_help_example_runs_as_printed() {
     use dekopon_provider_sdk::CommandRunOutcome::{Proposed, Rendered};
-    for (command, count) in [("event-add", 2), ("list-create", 1), ("chore-add", 1)] {
+    for (command, count) in [
+        ("events", 1),
+        ("tasks", 1),
+        ("messages", 1),
+        ("event-add", 2),
+        ("list-create", 1),
+        ("chore-add", 1),
+    ] {
         let Rendered { stdout, status, .. } = run_words(&[command, "--help"]) else {
             panic!("{command} --help did not render");
         };

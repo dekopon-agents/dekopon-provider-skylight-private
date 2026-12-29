@@ -57,6 +57,8 @@ impl TypedValueParser for OneOf {
 enum Command {
     Account,
     Frames,
+    /// Shows the first page only, in one request.
+    #[command(after_help = "Example:\n  skylight messages --frame FRAME_ID")]
     Messages {
         #[arg(long)]
         frame: String,
@@ -107,6 +109,8 @@ enum Command {
         #[arg(long)]
         frame: String,
     },
+    /// Lists calendar events in one request.
+    #[command(after_help = format!("{}\n\nExample:\n  skylight events --frame FRAME_ID --from 2027-01-05 --to 2027-01-06 --tz UTC", household::EVENT_RANGE))]
     Events {
         #[arg(long)]
         frame: String,
@@ -122,6 +126,13 @@ enum Command {
         #[arg(long, value_parser = OneOf(&[household::EVENT_INCLUDE]))]
         include: Option<String>,
     },
+    /// Lists tasks in one request.
+    #[command(after_help = format!("{}\n\
+Requests late tasks only with --include-late true and up-for-grabs tasks only with --include-up-for-grabs true.
+The provider always requests {} with or without --filter. What the service leaves out is unknown.
+
+Example:
+  skylight tasks --frame FRAME_ID --after 2027-01-05 --before 2027-01-05", household::TASK_RANGE, household::TASK_FILTER))]
     Tasks {
         #[arg(long)]
         frame: String,
@@ -676,6 +687,6 @@ fn checked<C: Capability<Provider = SkylightPrivate>>(
 ) -> Result<Proposal<SkylightPrivate>, Usage> {
     let value =
         serde_json::to_value(&input).map_err(|_| Usage::new("invalid Skylight argument"))?;
-    validate(&value).map_err(|error| Usage::new(error.message().to_owned()))?;
+    validate(&value).map_err(|error| Usage::new(error.to_string()))?;
     Ok(Proposal::to::<C>(input))
 }

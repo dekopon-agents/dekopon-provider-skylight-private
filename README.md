@@ -289,7 +289,8 @@ timezone parameter. Account/frames semantics, including no include-deleted flag,
 same selected date for both; do not substitute the calendar's next-day interval. Defaults for both
 inclusion booleans are **false**, taken from current client source, not inferred server defaults.
 The provider always sends both flags and `filter=linked_to_profile`; the optional filter input is
-constrained to that singleton. All four boolean combinations were browser-observed working.
+constrained to that singleton. What Skylight leaves out for this filter is unknown.
+All four boolean combinations were browser-observed working.
 To match the observed Today inclusion settings, explicitly supply both flags as true:
 
 ```console
@@ -345,11 +346,12 @@ intentionally retained. Skylight serves `include_up_for_grabs=true` chores only 
 name this API version.
 
 The guest never sets `authorization` or `cookie`, and never sets `content-type` on a read. Only
-the broker injects the destination-bound bearer. A read decodes only status 200. Response headers
-and content type are ignored, and response bodies are capped at 262,144 bytes.
+the broker injects the destination-bound bearer. A read decodes only status 200. Response bodies
+are capped at 262,144 bytes. The only response header used is `Retry-After` on a 429, and only
+a whole number of seconds is reported. The provider never waits or retries.
 
 A write decodes a 200 or 201 as the returned record, and a 204 yields exactly
-`{"ok":true}`. A 2xx means the write applied, so a write never fails after one. A 200 or 201 whose
+`{"ok":true}`. Only those three statuses confirm a write. A 200 or 201 whose
 body is missing, malformed or over the cap yields `{"ok":true,"recordProjected":false}`, not
 `invalid-response`, so that a caller does not retry and repeat the write.
 
@@ -377,6 +379,9 @@ local text loss per record. Record/top-level `truncated` also marks rule/linkage
 `rruleTruncated`/`recurrenceSetTruncated` and linkage-array `truncated` make those omissions explicit.
 Top-level `truncated` marks any local text/count/byte/section omission; whole
 records are omitted to keep projected JSON at most 32,640 bytes and the stdout line below 32 KiB.
+When a read drops primary records to meet the count or byte limit, `recordsOmitted` counts
+how many it dropped from this response. Events and tasks also return `"hint":"ask for fewer days"`.
+Shortened text, omitted linked records and unseen pages do not contribute to this count.
 All new outputs include `projection:"typed-subset"`, `coverage:"bounded-response"`,
 `upstreamCompleteness:"unknown"` and explicit linkage/included/section coverage states.
 Combined output budgeting accounts for JSON escaping once per retained candidate; included records
@@ -384,7 +389,11 @@ are dropped first, then primary records, and surviving linkage flags are resolve
 **`truncated:false` means no local loss, not an exhaustive upstream result.** No pagination is fetched.
 Household text remains untrusted sensitive metadata, not instructions or declassified data.
 
-Failures redact URI, status detail, headers, body, credentials and transport/parser text:
+Provider failures expose only the numeric status and whole retry seconds from a response.
+They redact the URI, other header data, body, credentials and raw transport or parser text.
+The examples below use sample statuses and wait times. Read back the affected records before
+retrying a write that exits 5. A broker refusal or broker deadline carries the broker's own
+diagnostic instead. Input errors exit 2. Other provider failures exit 1 unless indicated.
 
 | Code | Message |
 |---|---|
@@ -392,15 +401,26 @@ Failures redact URI, status detail, headers, body, credentials and transport/par
 | `invalid-input` | `the input does not match the capability's input schema` |
 | `invalid-input` | `an event time is a date like 2027-01-05, or a clock time with Z or an offset like 2027-01-05T15:00:00-05:00; the timezone (--tz) does not set the offset` |
 | `invalid-input` | `a new list's color is #RRGGBB, quoted in a shell: --color '#5B8DEF'` |
+| `invalid-input` | `--to must be 1 to 31 days after --from; for one day, use the next day` |
+| `invalid-input` | `--before must be 0 to 31 days after --after; for one day, use the same date` |
+| `invalid-input` | `a date is a real day written like 2027-01-05` |
+| `invalid-input` | `name at least one field to change` |
 | `invalid-request` | `could not construct the fixed Skylight request` |
-| `http-failed` | `broker HTTP request failed` |
+| `http-failed` (dns, connect, tls) | `couldn't reach Skylight (dns); nothing was sent` |
+| `http-failed` (read timeout, exit 124) | `Skylight didn't answer in time` |
+| `http-failed` (write timeout or dropped connection, exit 5) | `Skylight didn't answer. The change may have been made: read it before trying again.` |
+| `http-failed` (other) | `broker HTTP request failed` |
 | `invalid-response` | `the private API returned an invalid response` |
 | `reauth-required` | `the broker credential must be replaced or re-enrolled` |
 | `forbidden` | `Skylight refused this private API call` |
 | `not-found` | `the private API resource was not found` |
 | `refused-input` | `Skylight refused the input (422) and changed nothing; check it against the command's --help` |
-| `rate-limited` | `the private API rate limit was reached` |
-| `unexpected-status` | `the private API returned an unexpected status` |
+| `rate-limited` (429, exit 75) | `Skylight's rate limit was reached. Try again after 30 seconds.` |
+| `rate-limited` (429 without usable seconds, exit 75) | `Skylight's rate limit was reached. Wait before trying again.` |
+| `unexpected-status` (read, 5xx) | `Skylight answered 502; try again later` |
+| `unexpected-status` (other read) | `Skylight answered 409` |
+| `unexpected-status` (other write 4xx) | `Skylight refused the change (409)` |
+| `unexpected-status` (any other write status, exit 5) | `Skylight answered 502. The change may have been made: read it before trying again.` |
 
 ## Required broker-only authority
 
