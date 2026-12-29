@@ -7,6 +7,10 @@
 > **Native broker HTTP is confirmed for the three adds named below; validation of the rest is
 > pending.** No subscription tier is inferred from HTTP errors.
 
+**Start with the [offline account and calendar exercise](docs/dekopon-skylight.md#first-offline-exercise).**
+It uses a disposable broker, synthetic login and loopback HTTP. See a GET succeed and a calendar
+write refused before trying the separate creation grant. No Skylight account is needed.
+
 `skylight-private` is a broker-only Rust component implementing API
 `dekopon.dev/provider/v1alpha1`. Its thirty-five ordered capabilities are independently grantable.
 The seventeen reads are Medium-risk and read-only (`ReadOnly`). The eighteen writes are
@@ -424,65 +428,23 @@ diagnostic instead. Input errors exit 2. Other provider failures exit 1 unless i
 
 ## Required broker-only authority
 
-A deployment must explicitly opt in to **each desired capability** with an owner-authored constraint
-set. List only the capability IDs you need under `capabilities`; an unlisted capability does not
-run, and `{}` inherits the provider-level limits. Neither manifest imports nor this repository grant
-authority. No capability implicitly grants any other. The native host follows no redirects. Do not
-relax the exact host, method, one-request maximum, HTTPS-only posture, ten-second deadline, or byte
-ceilings.
+Start with the [GET-only reader](docs/dekopon-skylight.md#get-only-reader). It grants just
+`skylight-private.account.read` and `skylight-private.calendar.events.list`. The agent's
+`credentials.skylight-private.default` names a broker-owned `oauth2Refresh` login with
+`refresh: scheduled`. The provider proposes no secret. The broker decides the capability
+and `secret.use` in Cedar, checks the destination, method, path and query, then injects the
+bearer inside native HTTP. It follows no redirects.
 
-```yaml
-capabilities:
-  skylight-private:
-    credential: skylight-private-bearer
-    constraints:
-      timeoutMs: 10000
-      http:
-        allowedHosts: [app.ourskylight.com]
-        allowedMethods: [GET]
-        maxRequests: 1
-        maxRequestBytes: 4096
-        maxResponseBytes: 262144
-    capabilities:
-      skylight-private.account.read: {}
-      skylight-private.frames.list: {}
-      skylight-private.categories.list: {}
-      skylight-private.calendar.events.list: {}
-      skylight-private.lists.list: {}
-      skylight-private.lists.read: {}
-      skylight-private.list.items.list: {}
-      skylight-private.tasks.list: {}
-```
+The [optional event creation overlay](docs/dekopon-skylight.md#optional-event-creation) adds
+only `skylight-private.calendar.events.create`, with its own POST constraint, binding and Cedar
+permit. Edit and delete remain independent. A shared login still has one upstream identity and
+may expose multiple frames. Neither loading a manifest nor selecting a credential grants a
+capability.
 
-This example lists the eight original reads under a GET-only constraint set, which is today's deployment. The nine photo, message and album reads are `ReadOnly`, so they join `skylight-private:read-only` and its permits. Like any capability, though, each runs only once it has its own `capabilities:` entry and a GET binding, and this example lists none of them.
-Under it every write is refused before HTTP. To run a write, an owner must add three things:
-
-- the write's own `capabilities:` entry, whose `http.allowedMethods` override names exactly its
-  method (`POST`, `PUT` or `DELETE`), as the deployment's `gh.issue.comment` entry does for POST;
-- a secret-map binding for that method and path;
-- a Cedar permit naming the capability.
-
-This repository grants none of them.
-
-The provider-level `credential:` above is the legacy static path: the operator installs a short-lived
-access token out of band in the owner-only broker credential store, bound to exactly
-`app.ourskylight.com`, and replaces it by hand when it expires.
-
-The broker can instead keep the token alive itself. With core `dekopon-brokerd` v0.48.0 and chart
-0.35.0, an owner-authored `oauth2Refresh` secret-map DRN with `refresh: scheduled` and a
-broker-private `seedPath`, plus `defaultSecretUse` on each constraint set in place of `credential:`,
-gives the broker the refresh, idle rotation, seed adoption and sealing.
-[`docs/dekopon-skylight.md`](docs/dekopon-skylight.md) has that configuration and the owner's
-reconnect procedure. The same provider artifact serves both paths; neither needs a provider setting
-or release.
-
-Either way the broker validates the request before injecting `Authorization: Bearer …` where the
-guest cannot observe it. This component itself still implements no OAuth, login, PKCE, callback,
-MFA/CAPTCHA handling, refresh, token cache, rotation, revocation, expiry persistence, enrollment, or
-pre-expiry renewal; it maps an upstream 401 to `reauth-required` and nothing more. Credential values
-must never enter source, fixtures, inputs, outputs, errors, logs, traces, evidence, audit, or names.
-One bearer may expose multiple accounts or frames; the upstream bearer remains the final resource
-boundary.
+See [first seed and reconnect](docs/dekopon-skylight.md#first-seed-and-reconnect) for owner setup,
+rotation and recovery. The component implements no login or refresh flow. It maps an API 401 to
+`reauth-required`. Keep credential values out of source, fixtures, inputs, outputs, errors, logs,
+traces, evidence, audit and names.
 
 Never add this provider to default catalogs, images, policies, credentials, packages, or
 deployments.

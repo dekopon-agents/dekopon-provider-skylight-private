@@ -1,190 +1,243 @@
-# Skylight credentials through a broker-refreshed DRN
+# Skylight through a broker-managed login
 
-This provider performs no OAuth. It never sees an access token, a refresh token, a seed, or a
-record. The Dekopon broker owns all of it: it keeps the OAuth record, refreshes it, rotates the
-refresh token while the provider is idle, adopts a new seed, seals a dead token family, and injects
-`Authorization: Bearer …` into the one request this provider builds: a GET for a read, or a
-write's fixed method. The bindings below cover the reads only.
+## First offline exercise
 
-The existing provider artifact works unchanged. There is no provider setting, rebuild or release for
-this path. The broker side needs core `dekopon-brokerd` v0.48.0 and Helm chart 0.35.0:
-`defaultSecretUse`, `seedPath` and sealing arrived in 0.47.0, scheduled refresh in 0.48.0, and
-`broker.privateFiles` and `broker.oauth2Records` in chart 0.35.0.
+From the checkout root on Unix, run `python3 docs/offline.py target/skylight.wasm` with
+Python 3.9+, `dekopon-brokerd` on PATH and the [provider component](../README.md#build-and-verification)
+at the given path. Tested with broker **0.183.0** and provider **0.10.0**.
 
-The broker contract is in core and is not repeated here:
+Starting from source? Use the repository's Rust toolchain, wasm-tools 1.264.0 and Rust 1.100.1
+for the broker. The build may download dependencies. The exercise itself runs offline.
 
-- [`oauth2Refresh` source](https://github.com/dekopon-agents/dekopon/blob/v0.48.0/docs/secrets.md#oauth2refresh):
-  record format, refresh, `lazy`/`scheduled`, seed adoption, sealing, failure categories, record reset.
-- [Two independent policies](https://github.com/dekopon-agents/dekopon/blob/v0.48.0/docs/secrets.md#two-independent-policies)
-  and the [private map](https://github.com/dekopon-agents/dekopon/blob/v0.48.0/docs/secrets.md#private-map).
-- [Current privileged broker foundation](https://github.com/dekopon-agents/dekopon/blob/v0.48.0/docs/security-model.md#current-privileged-broker-foundation):
-  where injected material enters a request and why the guest cannot read it.
-- [Broker failure events](https://github.com/dekopon-agents/dekopon/blob/v0.48.0/docs/observability.md#broker-failure-events):
-  `broker.credential.sealed`, `broker_credential_record_invalid`, `broker_credential_scheduled_failed`.
+```sh
+cargo +1.100.1 install --locked --version 0.183.0 --debug --root "$PWD/target" \
+  --target-dir "$PWD/target/broker-build" dekopon-brokerd
+export PATH="$PWD/target/bin:$PATH"
+RUSTFLAGS="$(cat rustflags)" cargo build --locked --release --target wasm32-unknown-unknown
+wasm-tools component new target/wasm32-unknown-unknown/release/dekopon_skylight_private_provider.wasm \
+  -o target/skylight.wasm
+python3 docs/offline.py target/skylight.wasm
+```
 
-## Who does what
+[The exercise](offline.py) fills in the templates below in a fresh private directory, starts
+a loopback stand-in for both endpoints and runs `dekopon-brokerd check --materialized broker.yaml`
+there for each configuration. It sends a synthetic gateway attestation over the Unix socket
+and checks both the broker decision and the requests received. No Skylight account or gateway
+is needed. Use this UID mapping only in the disposable broker. Every process with that UID
+can attest the demo subject.
 
-| | Provider (guest) | Broker |
+Expect one scheduled exchange before the first read, none on restart with the creation
+overlay, then one after replacing the seed and returning to the reader. These token exchanges
+are separate from the API requests below. The temporary directory is removed on exit.
+
+| Action after `skylight-private.` | Reader | With creation |
 |---|---|---|
-| Request | Builds one fixed request to `app.ourskylight.com` (GET for reads; POST, PUT, PATCH or DELETE for the calendar event, list, list item, category and task writes); never sets `authorization` (the host rejects a guest-supplied one) | Checks method, host, path and query against the binding before injecting |
-| Which secret | Proposes none: no `secretUse`, no DRN, no `--secret` operand | Attaches the capability's owner-authored `defaultSecretUse` when the proposal names no secret |
-| Authority | None | Capability decision, a separate Cedar `secret.use` decision on the exact DRN, and the private binding must all allow |
-| OAuth | None: no login, refresh, token cache, rotation, expiry, seed or record | `oauth2Refresh`: record lock, bare refresh-token grant, atomic rotation, scheduled idle refresh, seed adoption, sealing |
-| Upstream 401 | Maps it to `reauth-required` | Does not seal on an API 401; only token-endpoint reauthorization codes and bootstrap reflection seal the record |
-| Credential bytes | Never present in input, output, errors or memory | Enter the request only inside the native HTTP engine; absent from audit, spans and evidence |
+| `account.read` | GET | GET |
+| `calendar.events.list` | GET with dates and timezone | same GET |
+| `calendar.events.create` | denied before HTTP | POST |
+| `calendar.events.update`, `calendar.events.delete` | denied before HTTP | denied before HTTP |
 
-If the broker cannot resolve the DRN (sealed, missing, malformed, or a refresh that failed), the
-invocation fails with a fixed broker failure before the provider runs. No Skylight API request is
-sent.
+The exercise uses frame `frame-test` and the same agent and principal throughout. The corresponding
+[provider commands](../README.md#command-word-and-strict-inputs) include `skylight account`,
+`skylight events --frame frame-test --from 2027-01-05 --to 2027-01-06 --tz UTC` and
+`skylight event-add --frame frame-test --summary Example --starts-at 2027-01-05T15:00:00Z`.
+The last command would create a real event against a live service.
 
-## Operator configuration
+## GET-only reader
 
-Four pieces, all owner-authored. The DRN, Secret name and paths below are one operator's choices;
-pick your own. Placeholders in angle brackets are never real values.
-
-### 1. Chart values
-
-`broker.privateFiles` copies a Secret key into a broker-only `0600` file under a broker-owned `0700`
-directory at pod start. The copy only changes on a pod rollout, so list the seed Secret in the
-Reloader annotation. `broker.oauth2Records` keeps its default: a broker-owned subdirectory of the
-state claim mounted at `/var/lib/dekopon/oauth2-records`, so the record survives restarts.
+The exercise substitutes the socket peer's UID, a literal loopback authority with a free port,
+a private absolute directory and the map revision `reader`. Pass `broker.yaml` as a file.
+Keep the private map **outside** any broker configuration fragment directory and point
+`secretMapPath` at it. Here the map, policy and component are siblings of `broker.yaml`.
 
 ```yaml
-broker:
-  privateFiles:
-    - file: skylight-refresh-seed
-      existingSecret: dekopon-skylight-seed
-      existingSecretKey: refresh-seed
-deploymentAnnotations:
-  secret.reloader.stakater.com/reload: dekopon-skylight-seed # plus your existing entries
-```
-
-The copied file lands at `<paths.configDir>/private/skylight-refresh-seed`; with the chart's
-default `configDir` that is `/etc/dekopon/private/skylight-refresh-seed`.
-
-### 2. Secret map entry
-
-```yaml
-- drn: drn:com.xrl:secret:rpi:skylight/oauth2
-  source:
-    kind: oauth2Refresh
-    recordPath: /var/lib/dekopon/oauth2-records/skylight.json
-    tokenEndpoint: https://app.ourskylight.com/oauth/token
-    clientId: skylight-mobile
-    refresh: scheduled
-    seedPath: /etc/dekopon/private/skylight-refresh-seed
-    timeoutMs: 10000
-  projection: {format: utf8}
-  bindings:
-    - id: skylight-account-read
-      capability: skylight-private.account.read
-      sink: httpBearer
-      allowedHosts: [app.ourskylight.com]
-      allowedMethods: [GET]
-      allowedPaths: [{match: exact, path: /api/user}]
-      maxInjections: 1
-    # …one binding per capability, as in the table below
-```
-
-`refresh: scheduled` rotates the family when nobody reads Skylight for days; `lazy` (the default)
-refreshes only on use, so a long idle gap can outlive the upstream refresh token. Bump `mapRevision` with this change.
-
-Every binding uses `sink: httpBearer`, `allowedHosts: [app.ourskylight.com]`,
-`allowedMethods: [GET]` and `maxInjections: 1`:
-
-| Binding ID | Capability | `allowedPaths` | `allowQuery` |
-|---|---|---|---|
-| `skylight-account-read` | `skylight-private.account.read` | `exact /api/user` | no |
-| `skylight-frames-list` | `skylight-private.frames.list` | `exact /api/frames` | no |
-| `skylight-categories-list` | `skylight-private.categories.list` | `segmentPrefix /api/frames` | no |
-| `skylight-calendar-events-list` | `skylight-private.calendar.events.list` | `segmentPrefix /api/frames` | yes |
-| `skylight-lists-list` | `skylight-private.lists.list` | `segmentPrefix /api/frames` | no |
-| `skylight-lists-read` | `skylight-private.lists.read` | `segmentPrefix /api/frames` | no |
-| `skylight-list-items-list` | `skylight-private.list.items.list` | `segmentPrefix /api/frames` | no |
-| `skylight-tasks-list` | `skylight-private.tasks.list` | `segmentPrefix /api/frames` | yes |
-
-No write is bound here. A `skylight-private.categories.delete` binding that permits
-`--reassign-to` needs `allowQuery: true`: that write then sends `?reassign_to_id=…`, and the broker
-refuses to inject the bearer on a URL with a query unless the binding allows one.
-
-Bind only the capabilities you grant. A non-default
-[`baseUrl`](../README.md#owner-base-url) host has no binding here and is denied.
-
-### 3. Constraint sets
-
-Start from the README's `capabilities:` example, drop its provider-level `credential:` line, and give
-each capability a `defaultSecretUse` in place of `{}`. The constraints stay the same.
-
-```yaml
+# broker.yaml
+apiVersion: dekopon.dev/brokerd/v1alpha1
+socketPath: broker.sock
+providers: [skylight.wasm]
+policiesPath: policies.cedar
+secretMapPath: secret-map.yaml
+identities:
+  - uid: ${uid}
+    principal: demo-gateway
+    attestor:
+      namespaces: ["drn:fauxlack:user:demo:*"]
+principals:
+  demo-caller:
+    subjects: [drn:fauxlack:user:demo:ucaller]
+agents:
+  calendar-demo:
+    credentials:
+      skylight-private:
+        default: [drn:secret:example/skylight]
+providerSettings:
+  skylight-private:
+    baseUrl: http://${authority}
 capabilities:
   skylight-private:
     constraints:
       timeoutMs: 10000
       http:
-        allowedHosts: [app.ourskylight.com]
+        allowedHosts: [${authority}]
+        allowPlaintextLoopback: true
         allowedMethods: [GET]
         maxRequests: 1
         maxRequestBytes: 4096
         maxResponseBytes: 262144
     capabilities:
-      skylight-private.account.read:
-        defaultSecretUse: {drn: drn:com.xrl:secret:rpi:skylight/oauth2, sink: httpBearer}
-      skylight-private.frames.list:
-        defaultSecretUse: {drn: drn:com.xrl:secret:rpi:skylight/oauth2, sink: httpBearer}
-      # …the same for each granted capability
+      skylight-private.account.read: {}
+      skylight-private.calendar.events.list: {}
 ```
 
-`defaultSecretUse` is not a grant. It fills an omitted proposal before authorization; a missing
-binding or a missing `secret.use` permit still denies, and nothing is injected.
+The provider proposes no secret. The broker selects the agent's default for a matching
+capability and destination. Each binding limits injection to one request. Only the list needs
+a query for `date_min`, `date_max`, `timezone` and optional `include`.
 
-### 4. Cedar `secret.use`
+```yaml
+# secret-map.yaml
+apiVersion: dekopon.dev/secret-map/v1alpha1
+mapRevision: ${revision}
+secrets:
+  - drn: drn:secret:example/skylight
+    destinations: [${authority}]
+    source:
+      kind: oauth2Refresh
+      refresh: scheduled
+      seedPath: ${root}/skylight.seed
+      recordPath: ${root}/skylight.json
+      tokenEndpoint: http://${authority}/oauth/token
+      clientId: demo-client
+      timeoutMs: 10000
+    projection: {format: utf8}
+    bindings:
+      - id: account-read
+        capabilities: [skylight-private.account.read]
+        sink: httpBearer
+        allowedHosts: [${authority}]
+        allowedMethods: [GET]
+        allowedPaths: [{match: exact, path: /api/user}]
+        maxInjections: 1
+      - id: events-list
+        capabilities: [skylight-private.calendar.events.list]
+        sink: httpBearer
+        allowedHosts: [${authority}]
+        allowedMethods: [GET]
+        allowedPaths: [{match: exact, path: /api/frames/frame-test/calendar_events}]
+        allowQuery: true
+        maxInjections: 1
+```
 
-A capability permit alone returns `secret-denied`. The DRN needs its own statement:
+Cedar decides the capability and `secret.use` separately. Broker 0.183.0 already permits
+`secret.use` for `context.selection == "default"`. A narrower permit alone would leave that
+permit in effect. The rule below forbids use of this DRN outside the intended combination.
 
 ```cedar
-@id("skylight-oauth2-readers")
-permit(principal == Dekopon::Principal::"<principal>",
-       action == Dekopon::Action::"secret.use",
-       resource == Dekopon::Secret::"drn:com.xrl:secret:rpi:skylight/oauth2")
-when { context.provider == "skylight-private" && context.sink == "httpBearer"
-       && context.agent == "<agent>" };
+// policies.cedar
+@id("demo-session")
+permit(principal == Dekopon::Principal::"demo-caller",
+       action == Dekopon::Action::"agent.prompt",
+       resource == Dekopon::Agent::"calendar-demo")
+when { context.via == "demo-gateway" };
+
+@id("skylight-reads")
+permit(principal == Dekopon::Principal::"demo-caller",
+       action in [Dekopon::Action::"skylight-private.account.read",
+                  Dekopon::Action::"skylight-private.calendar.events.list"],
+       resource == Dekopon::Provider::"skylight-private")
+when { context.via == "demo-gateway" && context.agent == "calendar-demo" };
+
+@id("skylight-login")
+forbid(principal, action == Dekopon::Action::"secret.use",
+       resource == Dekopon::Secret::"drn:secret:example/skylight")
+unless { principal == Dekopon::Principal::"demo-caller"
+         && context.via == "demo-gateway" && context.agent == "calendar-demo"
+         && context.provider == "skylight-private"
+         && context.sink == "httpBearer" && context.selection == "default" };
 ```
+
+## Optional event creation
+
+Append each block to the named file, preserving indentation, and change `mapRevision` from
+`reader` to `create`. The two reads keep their GET constraint. The POST binding accepts only
+the exact collection path without a query.
+
+```yaml
+# broker.yaml
+      skylight-private.calendar.events.create:
+        constraints:
+          http:
+            allowedMethods: [POST]
+```
+
+```yaml
+# secret-map.yaml
+      - id: events-create
+        capabilities: [skylight-private.calendar.events.create]
+        sink: httpBearer
+        allowedHosts: [${authority}]
+        allowedMethods: [POST]
+        allowedPaths: [{match: exact, path: /api/frames/frame-test/calendar_events}]
+        maxInjections: 1
+```
+
+```cedar
+// policies.cedar
+@id("skylight-create")
+permit(principal == Dekopon::Principal::"demo-caller",
+       action == Dekopon::Action::"skylight-private.calendar.events.create",
+       resource == Dekopon::Provider::"skylight-private")
+when { context.via == "demo-gateway" && context.agent == "calendar-demo" };
+```
+
+Editing (`event-update`, PUT) and deletion (`event-delete`, DELETE) each need an independent
+capability, binding on the event path and Cedar permit. Neither is included. These controls
+limit requests through this broker. Sharing one upstream login still shares its identity,
+rotation and revocation. The login may reach other frames or accounts, and Skylight cannot
+distinguish callers using that bearer. Use separate upstream logins for independent authority.
 
 ## First seed and reconnect
 
-The record starts from a seed: one fresh Skylight refresh token, captured by the owner out of band.
-It is a refresh token, never an access token. This repository has no capture tool, and no agent or
-provider ever handles one.
+For an owner-approved deployment, use the existing authenticated identity mapping and update the
+policy and agent together. Remove the `baseUrl` override and `allowPlaintextLoopback`. Use the
+[default HTTPS origin](../README.md#owner-base-url), `app.ourskylight.com` for every host
+and destination, `https://app.ourskylight.com/oauth/token` and the login's public client ID.
+Use the intended frame ID in both exact paths. Keep the deadline, byte ceilings and single
+request. The broker checks the request and injects the bearer inside native HTTP. Never give
+credentials to the agent or component, or put them in configuration text, logs or command lines.
 
-Reconnect when the broker reports `broker.credential.sealed` (at the seal and at every boot while the
-record stays sealed), when reads keep failing with a broker failure, or when a live family's reads
-keep returning `reauth-required`:
+1. Choose absolute broker-owned paths in private directories (mode `0700`), with a persistent,
+   writable directory for `recordPath`. Start with no record. The owner obtains a fresh **refresh**
+   token out of band and installs it alone in `seedPath` (mode `0600`). Abandon the source session
+   without logging out. Remove temporary copies.
+2. Run the materialized check as the broker UID, then start or roll the broker. Checking validates
+   local material without exchanging it. On startup the scheduled source checks the seed, exchanges
+   a new one under the record lock and saves the rotation before use. Look for
+   `broker.credential.refresh` with `trigger = scheduled` and `outcome = refreshed`, then confirm
+   with `skylight account` in the authorized agent shell. Scheduled renewal continues while idle.
+   Keep the record across restarts. An unchanged seed cannot overwrite a rotation or unseal it.
+3. Reconnect on `broker.credential.sealed` (reported again on startup while sealed) or persistent
+   `reauth-required` after checking the login. An API 401 alone does not seal a record.
+   A refused refresh such as `invalid_grant` or a reflected bootstrap value can seal it.
+   A failed save can leave a spent predecessor after restart. Check
+   `broker_credential_scheduled_failed` for refresh failures.
+4. To reconnect, replace the seed with a **different fresh** refresh token and repeat step 2,
+   leaving the live or sealed record in place. If a controller supplies the seed, update its
+   backing source and roll the pod after synchronization so any startup copy changes. Reverting
+   to an older, spent seed can seal the login again.
 
-1. Capture a fresh refresh token. Do not log out of the session it came from; abandon it.
-2. Change the value of key `refresh-seed` at the Secret's source (for External Secrets, the
-   field in the backing store). A hand-written value in a Secret a controller owns is reverted, and
-   the reverted, spent seed is adopted at the next rollout and seals the family.
-3. Let Reloader roll the pod, or roll it yourself. The chart copies the seed only at pod start.
-4. After the roll, a `scheduled` source exchanges the changed seed on the broker's first tick
-   (`broker.credential.refresh` with `trigger = scheduled`, `outcome = refreshed`); a `lazy` source
-   does it on first use. Either way the broker exchanges it under the record lock, in Live or Sealed
-   state, abandoning the old family, and saves the rotation before serving any access token. An
-   unchanged seed never unseals or overwrites a rotation. Then make one read-only call such as
-   `skylight account`.
-5. With `scheduled`, that call's use span reads `outcome = not-due`; with `lazy`, it reads
-   `refreshed`.
+### Reset a malformed record
 
-Delete any local copy of the seed.
+For `broker_credential_record_invalid`, check ownership and permissions first. The broker
+refuses this DRN while other logins can still work. If the record is malformed, stop all
+brokers using it, remove only the configured `recordPath` and install a fresh seed before
+checking and restarting. For a distroless deployment, scale to zero and mount the persistent
+record directory in a maintenance pod as the broker UID. Remove the affected file at that
+mount, then unmount it before restarting. Never print the record or hand-edit a rotation.
 
-A failed save after a rotation has a named cost: after a restart the broker may present the spent
-predecessor, Skylight answers with a reused-token code, and the record seals. The recovery is this
-same reconnect.
+### Manually replaced access token
 
-## Reset a malformed record
-
-`broker_credential_record_invalid` means the record is malformed or insecure; the broker refuses that
-DRN and keeps serving everything else. Delete the record and provide a new seed. The broker image is
-distroless, so follow core's
-[maintenance-pod procedure](https://github.com/dekopon-agents/dekopon/blob/v0.48.0/docs/secrets.md#oauth2refresh)
-with the broker scaled to zero, but have the pod run `rm /record/skylight.json` instead of writing a
-record from stdin.
+For a static login, replace only the map's `source` with
+`{kind: secureFile, path: /example/private/skylight.access}` using an absolute broker-private
+path, and bump `mapRevision`. Keep the same agent default, bindings, projection and policies.
+The owner installs the access token privately and replaces it on expiry. There is no scheduled
+refresh or seed for this source.
