@@ -516,6 +516,12 @@ fn native_near_response_limit_validates_every_tail_and_bounds_output_and_deadlin
                     let value: Value = serde_json::from_slice(&output.stdout)?;
                     let records = value[key].as_array().unwrap();
                     assert_eq!(records.len(), retained);
+                    assert_eq!(value["recordsOmitted"], 20_000 - retained);
+                    if capability == FRAMES {
+                        assert!(value.get("hint").is_none());
+                    } else {
+                        assert_eq!(value["hint"], "ask for fewer days");
+                    }
                     for (index, record) in records.iter().enumerate() {
                         assert_eq!(
                             record["id"],
@@ -604,20 +610,46 @@ fn real_component_refuses_ephemeral_fixture_authority_before_http() -> TestResul
 }
 
 #[test]
-fn host_does_not_reflect_http_failures_or_private_data() {
-    let native = Native::<SkylightPrivate>::new().http(HttpScript::new(
-        HOST,
-        "GET",
-        Response {
-            status: 401,
-            headers: vec![],
-            body: b"private-credential-sentinel".to_vec(),
-        },
-    ));
-    let result = native.call(ACCOUNT, "{}");
-    assert_ne!(result.status, 0);
-    assert!(result.stdout.is_empty());
-    assert!(!result.stderr.contains("private-credential-sentinel"));
+fn native_failures_show_only_status_and_whole_retry_seconds() {
+    use provider::Header;
+    let wait = "Skylight's rate limit was reached. Wait before trying again.";
+    for (status, retry, exit, expected) in [
+        (
+            401,
+            None,
+            1,
+            "the broker credential must be replaced or re-enrolled",
+        ),
+        (502, None, 1, "Skylight answered 502; try again later"),
+        (409, None, 1, "Skylight answered 409"),
+        (
+            429,
+            Some("30"),
+            75,
+            "Skylight's rate limit was reached. Try again after 30 seconds.",
+        ),
+        (429, None, 75, wait),
+        (429, Some("30.5"), 75, wait),
+        (429, Some("+30"), 75, wait),
+        (429, Some("30 private-sentinel"), 75, wait),
+        (429, Some("18446744073709551616"), 75, wait),
+    ] {
+        let mut headers = vec![Header::text("x-detail", "private-sentinel").unwrap()];
+        if let Some(value) = retry {
+            headers.push(Header::text("Retry-After", value).unwrap());
+        }
+        let response = Response {
+            status,
+            headers,
+            body: b"private-sentinel".to_vec(),
+        };
+        let native = Native::<SkylightPrivate>::new().http(HttpScript::new(HOST, "GET", response));
+        let result = native.call(ACCOUNT, "{}");
+        assert_eq!(native.requests().len(), 1);
+        assert_eq!(result.status, exit);
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr, format!("{expected}\n"));
+    }
 }
 
 #[test]

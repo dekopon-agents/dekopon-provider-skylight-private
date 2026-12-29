@@ -195,6 +195,10 @@ pub(crate) const MEDIA_READS: [Read; 9] = [
     Read::MonthInReviews,
 ];
 const MAX_RECORDS: usize = 64;
+pub(crate) const EVENT_RANGE: &str =
+    "--to must be 1 to 31 days after --from; for one day, use the next day";
+pub(crate) const TASK_RANGE: &str =
+    "--before must be 0 to 31 days after --after; for one day, use the same date";
 pub(crate) const EVENT_INCLUDE: &str = "categories,calendar_account,event_notification_setting";
 pub(crate) const TASK_FILTER: &str = "linked_to_profile";
 
@@ -392,7 +396,7 @@ impl Read {
                 let after = field("after")?;
                 let before = field("before")?;
                 if !(0..=31).contains(&(ordinal(before)? - ordinal(after)?)) {
-                    return Err(invalid_household_input());
+                    return Err(ProviderError::Fixed(Code::INVALID_INPUT, TASK_RANGE));
                 }
                 let flag = |key| match object.get(key) {
                     None => Ok(false),
@@ -413,7 +417,7 @@ impl Read {
                 let to = field("dateMax")?;
                 let days = ordinal(to)? - ordinal(from)?;
                 if !(1..=31).contains(&days) {
-                    return Err(invalid_household_input());
+                    return Err(ProviderError::Fixed(Code::INVALID_INPUT, EVENT_RANGE));
                 }
                 let timezone = field("timezone")?;
                 if timezone.is_empty()
@@ -455,23 +459,26 @@ impl Read {
     }
 
     pub(crate) fn project_body(self, body: &[u8]) -> Result<Value, ProviderError> {
+        use Shape::{Collection, Detail};
         match self {
-            Self::Categories => project(body, "categories", false, ProjectionKind::Category),
-            Self::Events => project(body, "events", false, ProjectionKind::Event),
-            Self::Lists => project(body, "lists", false, ProjectionKind::List),
-            Self::List => project(body, "list", true, ProjectionKind::List),
-            Self::Items => project(body, "items", false, ProjectionKind::Item),
-            Self::Tasks => project(body, "tasks", false, ProjectionKind::Task),
+            Self::Categories => project(body, "categories", Collection, ProjectionKind::Category),
+            Self::Events => project(body, "events", Collection, ProjectionKind::Event),
+            Self::Lists => project(body, "lists", Collection, ProjectionKind::List),
+            Self::List => project(body, "list", Detail, ProjectionKind::List),
+            Self::Items => project(body, "items", Collection, ProjectionKind::Item),
+            Self::Tasks => project(body, "tasks", Collection, ProjectionKind::Task),
             Self::Messages | Self::AlbumMessages => {
-                project(body, "messages", false, ProjectionKind::Media)
+                project(body, "messages", Collection, ProjectionKind::Media)
             }
-            Self::Message => project(body, "message", true, ProjectionKind::Media),
-            Self::MessageLikes => project(body, "likes", false, ProjectionKind::Media),
-            Self::MessageComments => project(body, "comments", false, ProjectionKind::Media),
-            Self::Albums => project(body, "albums", false, ProjectionKind::Media),
-            Self::AlbumMessageIds => project(body, "messageIds", false, ProjectionKind::Media),
-            Self::MonthInReview => project(body, "monthInReview", true, ProjectionKind::Media),
-            Self::MonthInReviews => project(body, "monthInReviews", false, ProjectionKind::Media),
+            Self::Message => project(body, "message", Detail, ProjectionKind::Media),
+            Self::MessageLikes => project(body, "likes", Collection, ProjectionKind::Media),
+            Self::MessageComments => project(body, "comments", Collection, ProjectionKind::Media),
+            Self::Albums => project(body, "albums", Collection, ProjectionKind::Media),
+            Self::AlbumMessageIds => project(body, "messageIds", Collection, ProjectionKind::Media),
+            Self::MonthInReview => project(body, "monthInReview", Detail, ProjectionKind::Media),
+            Self::MonthInReviews => {
+                project(body, "monthInReviews", Collection, ProjectionKind::Media)
+            }
         }
     }
 }
@@ -1480,16 +1487,22 @@ impl Mutation {
             .keys()
             .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
             || required.iter().any(|key| !object.contains_key(*key))
-            || (matches!(
-                self,
-                Self::EventUpdate
-                    | Self::ItemUpdate
-                    | Self::ListUpdate
-                    | Self::CategoryUpdate
-                    | Self::TaskUpdate
-            ) && !optional.iter().any(|key| object.contains_key(*key)))
         {
             return Err(invalid_household_input());
+        }
+        if matches!(
+            self,
+            Self::EventUpdate
+                | Self::ItemUpdate
+                | Self::ListUpdate
+                | Self::CategoryUpdate
+                | Self::TaskUpdate
+        ) && !optional.iter().any(|key| object.contains_key(*key))
+        {
+            return Err(ProviderError::Fixed(
+                Code::INVALID_INPUT,
+                "name at least one field to change",
+            ));
         }
         let text = |key: &str| match object.get(key) {
             None => Ok(None),
@@ -1701,20 +1714,22 @@ impl Mutation {
     pub(crate) fn project_body(self, body: &[u8]) -> Result<Value, ProviderError> {
         let projected = match self {
             Self::EventCreate | Self::EventUpdate | Self::EventDelete => {
-                project(body, "event", true, ProjectionKind::Event)
+                project(body, "event", Shape::Receipt, ProjectionKind::Event)
             }
             Self::ItemCreate | Self::ItemUpdate | Self::ItemComplete | Self::ItemDelete => {
-                project(body, "item", true, ProjectionKind::Item)
+                project(body, "item", Shape::Receipt, ProjectionKind::Item)
             }
             Self::ListCreate | Self::ListUpdate | Self::ListDelete => {
-                project(body, "list", true, ProjectionKind::List)
+                project(body, "list", Shape::Receipt, ProjectionKind::List)
             }
             Self::CategoryCreate
             | Self::CategoryFindOrCreate
             | Self::CategoryUpdate
-            | Self::CategoryDelete => project(body, "category", true, ProjectionKind::Category),
+            | Self::CategoryDelete => {
+                project(body, "category", Shape::Receipt, ProjectionKind::Category)
+            }
             Self::TaskCreate | Self::TaskUpdate | Self::TaskComplete | Self::TaskDelete => {
-                project(body, "task", true, ProjectionKind::Task)
+                project(body, "task", Shape::Receipt, ProjectionKind::Task)
             }
         };
         Ok(projected.unwrap_or_else(|_| json!({"ok": true, "recordProjected": false})))
@@ -1740,7 +1755,13 @@ fn task_body<'a>(
         Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(_) => Err(invalid_household_input()),
     };
-    let date = |value: &str| ordinal(value).is_ok();
+    let date = |key| {
+        let value = text(key, |_| true)?;
+        if let Some(day) = value {
+            ordinal(day)?;
+        }
+        Ok::<_, ProviderError>(value)
+    };
     let selector = |value: &str| safe_segment(value).is_ok();
     let status = match text("status", |status| TASK_STATUSES.contains(&status))? {
         None if write == Mutation::TaskComplete => Some("complete"),
@@ -1748,7 +1769,7 @@ fn task_body<'a>(
     };
     Ok(TaskBody {
         summary: text("summary", valid_summary)?,
-        start: text("start", date)?,
+        start: date("start")?,
         reward_points: match object.get("rewardPoints") {
             None => None,
             Some(value) => Some(
@@ -1776,7 +1797,7 @@ fn task_body<'a>(
         up_for_grabs: flag("upForGrabs")?,
         emoji_icon: text("emojiIcon", valid_emoji)?,
         status,
-        instance_date: text("instanceDate", date)?,
+        instance_date: date("instanceDate")?,
     })
 }
 
@@ -1879,22 +1900,22 @@ fn valid_event_time(value: &str) -> bool {
 }
 
 pub(crate) fn invalid_event_time() -> ProviderError {
-    ProviderError::new(
-        "invalid-input",
+    ProviderError::Fixed(
+        Code::INVALID_INPUT,
         "an event time is a date like 2027-01-05, or a clock time with Z or an offset like 2027-01-05T15:00:00-05:00; the timezone (--tz) does not set the offset",
     )
 }
 
 pub(crate) fn invalid_list_color() -> ProviderError {
-    ProviderError::new(
-        "invalid-input",
+    ProviderError::Fixed(
+        Code::INVALID_INPUT,
         "a new list's color is #RRGGBB, quoted in a shell: --color '#5B8DEF'",
     )
 }
 
 pub(crate) fn invalid_household_input() -> ProviderError {
-    ProviderError::new(
-        "invalid-input",
+    ProviderError::Fixed(
+        Code::INVALID_INPUT,
         "the input does not match the capability's input schema",
     )
 }
@@ -1938,6 +1959,12 @@ fn encode_query_preserves_unreserved_bytes_and_escapes_utf8_in_uppercase() {
 
 /// Gregorian date validation without a clock, timezone database or local-time assumptions.
 fn ordinal(date: &str) -> Result<i32, ProviderError> {
+    let invalid_date = || {
+        ProviderError::Fixed(
+            Code::INVALID_INPUT,
+            "a date is a real day written like 2027-01-05",
+        )
+    };
     let b = date.as_bytes();
     if b.len() != 10
         || b[4] != b'-'
@@ -1946,11 +1973,11 @@ fn ordinal(date: &str) -> Result<i32, ProviderError> {
             .enumerate()
             .any(|(i, b)| i != 4 && i != 7 && !b.is_ascii_digit())
     {
-        return Err(invalid_household_input());
+        return Err(invalid_date());
     }
-    let year: i32 = date[..4].parse().map_err(|_| invalid_household_input())?;
-    let month: usize = date[5..7].parse().map_err(|_| invalid_household_input())?;
-    let day: i32 = date[8..].parse().map_err(|_| invalid_household_input())?;
+    let year: i32 = date[..4].parse().map_err(|_| invalid_date())?;
+    let month: usize = date[5..7].parse().map_err(|_| invalid_date())?;
+    let day: i32 = date[8..].parse().map_err(|_| invalid_date())?;
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let months = [
         31,
@@ -1967,7 +1994,7 @@ fn ordinal(date: &str) -> Result<i32, ProviderError> {
         31,
     ];
     if year == 0 || !(1..=12).contains(&month) || day < 1 || day > months[month - 1] {
-        return Err(invalid_household_input());
+        return Err(invalid_date());
     }
     let y = year - 1;
     Ok(365 * y + y / 4 - y / 100 + y / 400 + months[..month - 1].iter().sum::<i32>() + day)
@@ -2781,12 +2808,20 @@ fn decode<A: Attrs, IA: Attrs, IR: Rels>(
         sections: meta.0.and_then(|m| m.0.sections.0).map(|s| s.0),
     })
 }
+
+enum Shape {
+    Collection,
+    Detail,
+    Receipt,
+}
+
 fn project(
     body: &[u8],
     key: &str,
-    single: bool,
+    shape: Shape,
     kind: ProjectionKind,
 ) -> Result<Value, ProviderError> {
+    let single = !matches!(shape, Shape::Collection);
     let Decoded {
         mut records,
         total,
@@ -2823,19 +2858,28 @@ fn project(
     let mut included_lengths = lengths(&included)?;
     let array_bytes =
         |lengths: &[usize]| lengths.iter().sum::<usize>() + lengths.len().saturating_sub(1);
-    let base_bytes = serde_json::to_vec(&output)
-        .map_err(|_| invalid_response())?
-        .len();
-    while base_bytes + array_bytes(&record_lengths) + array_bytes(&included_lengths)
-        > MAX_PROJECTED_OUTPUT_BYTES
-    {
-        // Null's four bytes in single-record envelopes conservatively reserve extra space.
-        if included.pop().is_some() {
-            included_lengths.pop();
-        } else {
-            records.pop().ok_or_else(invalid_response)?;
-            record_lengths.pop();
+    loop {
+        if records.len() < total && !matches!(shape, Shape::Receipt) {
+            output["recordsOmitted"] = json!(total - records.len());
+            if matches!(kind, ProjectionKind::Event | ProjectionKind::Task) {
+                output["hint"] = json!("ask for fewer days");
+            }
         }
+        // Only the small metadata envelope can grow as we drop primary records.
+        let base_bytes = serde_json::to_vec(&output)
+            .map_err(|_| invalid_response())?
+            .len();
+        let primary_bytes = base_bytes + array_bytes(&record_lengths);
+        while primary_bytes + array_bytes(&included_lengths) > MAX_PROJECTED_OUTPUT_BYTES
+            && included.pop().is_some()
+        {
+            included_lengths.pop();
+        }
+        if primary_bytes <= MAX_PROJECTED_OUTPUT_BYTES {
+            break;
+        }
+        records.pop().ok_or_else(invalid_response)?;
+        record_lengths.pop();
     }
     output["truncated"] = json!(
         text_truncated

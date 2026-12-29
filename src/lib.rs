@@ -21,7 +21,7 @@ use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
     Capability, Code, Failure, Http, Proposal, Provider, Settings, Stdout, Usage,
 };
-use dekopon_provider_sdk::provider::{Header, HttpError, Request, Response, method};
+use dekopon_provider_sdk::provider::{Header, HttpError, HttpErrorCode, Request, Response, method};
 use dekopon_provider_sdk::{EffectKind, RiskLevel};
 use schemars::JsonSchema;
 use serde::{
@@ -608,32 +608,66 @@ mod export {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderError {
-    code: &'static str,
-    message: &'static str,
+pub enum ProviderError {
+    Fixed(Code, &'static str),
+    Unreachable(HttpErrorCode),
+    ReadTimeout,
+    UnconfirmedWrite(Option<u16>),
+    RefusedChange(u16),
+    ReadStatus(u16),
+    RateLimited(Option<u64>),
 }
+
 impl ProviderError {
-    fn new(code: &'static str, message: &'static str) -> Self {
-        Self { code, message }
-    }
     pub fn code(&self) -> &'static str {
-        self.code
-    }
-    pub fn message(&self) -> &'static str {
-        self.message
+        Failure::code(self).as_str()
     }
 }
+
 impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message)
+        match self {
+            Self::Fixed(_, message) => f.write_str(message),
+            Self::Unreachable(code) => {
+                write!(f, "couldn't reach Skylight ({code}); nothing was sent")
+            }
+            Self::ReadTimeout => f.write_str("Skylight didn't answer in time"),
+            Self::UnconfirmedWrite(status) => {
+                match status {
+                    Some(status) => write!(f, "Skylight answered {status}.")?,
+                    None => f.write_str("Skylight didn't answer.")?,
+                }
+                f.write_str(" The change may have been made: read it before trying again.")
+            }
+            Self::RefusedChange(status) => write!(f, "Skylight refused the change ({status})"),
+            Self::ReadStatus(status) => {
+                write!(f, "Skylight answered {status}")?;
+                if (500..600).contains(status) {
+                    f.write_str("; try again later")?;
+                }
+                Ok(())
+            }
+            Self::RateLimited(wait) => {
+                f.write_str("Skylight's rate limit was reached. ")?;
+                match wait {
+                    Some(seconds) => write!(f, "Try again after {seconds} seconds."),
+                    None => f.write_str("Wait before trying again."),
+                }
+            }
+        }
     }
 }
+
 impl Failure for ProviderError {
     fn code(&self) -> Code {
-        if self.code == "invalid-input" {
-            Code::INVALID_INPUT
-        } else {
-            Code::new(self.code)
+        match self {
+            Self::Fixed(code, _) => *code,
+            Self::Unreachable(_) => Code::new("http-failed"),
+            Self::ReadTimeout => Code::new("http-failed").exiting(124),
+            Self::UnconfirmedWrite(None) => Code::new("http-failed").exiting(5),
+            Self::UnconfirmedWrite(Some(_)) => Code::new("unexpected-status").exiting(5),
+            Self::RefusedChange(_) | Self::ReadStatus(_) => Code::new("unexpected-status"),
+            Self::RateLimited(_) => Code::new("rate-limited").exiting(75),
         }
     }
 }
@@ -734,14 +768,23 @@ where
     if let Some(body) = body {
         request = request.with_body(body);
     }
-    let response = send(request).map_err(|_| http_failed())?;
+    let response = send(request).map_err(|error| match error.code {
+        HttpErrorCode::Dns | HttpErrorCode::Connect | HttpErrorCode::Tls => {
+            ProviderError::Unreachable(error.code)
+        }
+        HttpErrorCode::Timeout | HttpErrorCode::Protocol if write => {
+            ProviderError::UnconfirmedWrite(None)
+        }
+        HttpErrorCode::Timeout => ProviderError::ReadTimeout,
+        _ => http_failed(),
+    })?;
     match (write, response.status) {
         (_, 200) | (true, 201) => {}
         (true, 204) => return Ok(None),
-        (_, status) => return Err(status_error(status)),
+        (_, status) => return Err(status_error(status, write, &response.headers)),
     }
     if response.body.len() > MAX_RESPONSE_BODY_BYTES {
-        // A write's 2xx means the change applied: hand back no record rather than an error,
+        // A write's 200 or 201 means the change applied: hand back no record rather than an error,
         // so the write projection reports success without one and a caller does not retry.
         return if write {
             Ok(Some(Vec::new()))
@@ -843,9 +886,23 @@ struct ProjectedFrame {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FramesOutput<'a> {
     frames: &'a [ProjectedFrame],
     truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    records_omitted: Option<usize>,
+}
+
+impl<'a> FramesOutput<'a> {
+    fn new(frames: &'a [ProjectedFrame], total: usize) -> Self {
+        let omitted = total - frames.len();
+        Self {
+            frames,
+            truncated: omitted > 0,
+            records_omitted: (omitted > 0).then_some(omitted),
+        }
+    }
 }
 
 /// Streaming frame-array projection. Every resource is fully deserialized and every ID is retained
@@ -939,28 +996,17 @@ fn project_frames(resources: FrameResources) -> Result<Value, ProviderError> {
     let mut selected = Vec::with_capacity(resources.smallest.len());
     for frame in resources.smallest.into_values() {
         selected.push(frame);
-        let records_remain = selected.len() < total;
-        if serialized_frames_len(&selected, records_remain)? > MAX_PROJECTED_OUTPUT_BYTES {
+        let encoded = serde_json::to_vec(&FramesOutput::new(&selected, total))
+            .map_err(|_| invalid_response())?;
+        if encoded.len() > MAX_PROJECTED_OUTPUT_BYTES {
             selected.pop();
             break;
         }
     }
 
-    let output = serde_json::to_value(FramesOutput {
-        truncated: selected.len() < total,
-        frames: &selected,
-    })
-    .map_err(|_| invalid_response())?;
+    let output = serde_json::to_value(FramesOutput::new(&selected, total))
+        .map_err(|_| invalid_response())?;
     bounded_output(output)
-}
-
-fn serialized_frames_len(
-    frames: &[ProjectedFrame],
-    truncated: bool,
-) -> Result<usize, ProviderError> {
-    serde_json::to_vec(&FramesOutput { frames, truncated })
-        .map(|encoded| encoded.len())
-        .map_err(|_| invalid_response())
 }
 
 fn truncate_name(name: &str) -> (String, bool) {
@@ -1008,55 +1054,73 @@ fn bounded_output(output: Value) -> Result<Value, ProviderError> {
     Ok(output)
 }
 
-fn status_error(status: u16) -> ProviderError {
+fn retry_after(headers: &[Header]) -> Option<u64> {
+    let mut values = headers
+        .iter()
+        .filter(|h| h.name.eq_ignore_ascii_case("retry-after"));
+    let bytes = values.next()?.value.trim_ascii();
+    if values.next().is_some() || bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    bytes.iter().try_fold(0u64, |n, b| {
+        n.checked_mul(10)?.checked_add(u64::from(b - b'0'))
+    })
+}
+
+fn status_error(status: u16, write: bool, headers: &[Header]) -> ProviderError {
     match status {
-        401 => ProviderError::new(
-            "reauth-required",
+        401 => ProviderError::Fixed(
+            Code::new("reauth-required"),
             "the broker credential must be replaced or re-enrolled",
         ),
-        403 => ProviderError::new("forbidden", "Skylight refused this private API call"),
-        404 => ProviderError::new("not-found", "the private API resource was not found"),
-        422 => ProviderError::new(
-            "refused-input",
+        403 => ProviderError::Fixed(
+            Code::new("forbidden"),
+            "Skylight refused this private API call",
+        ),
+        404 => ProviderError::Fixed(
+            Code::new("not-found"),
+            "the private API resource was not found",
+        ),
+        422 => ProviderError::Fixed(
+            Code::new("refused-input"),
             "Skylight refused the input (422) and changed nothing; check it against the command's --help",
         ),
-        429 => ProviderError::new("rate-limited", "the private API rate limit was reached"),
-        _ => ProviderError::new(
-            "unexpected-status",
-            "the private API returned an unexpected status",
-        ),
+        429 => ProviderError::RateLimited(retry_after(headers)),
+        400..=499 if write => ProviderError::RefusedChange(status),
+        _ if write => ProviderError::UnconfirmedWrite(Some(status)),
+        _ => ProviderError::ReadStatus(status),
     }
 }
 
 #[cfg(test)]
 fn unknown_capability() -> ProviderError {
-    ProviderError::new(
-        "unknown-capability",
+    ProviderError::Fixed(
+        Code::new("unknown-capability"),
         "unsupported Skylight private capability",
     )
 }
 
 fn invalid_input() -> ProviderError {
-    ProviderError::new(
-        "invalid-input",
+    ProviderError::Fixed(
+        Code::INVALID_INPUT,
         "the input does not match the capability's input schema",
     )
 }
 
 fn invalid_request() -> ProviderError {
-    ProviderError::new(
-        "invalid-request",
+    ProviderError::Fixed(
+        Code::new("invalid-request"),
         "could not construct the fixed Skylight request",
     )
 }
 
 fn http_failed() -> ProviderError {
-    ProviderError::new("http-failed", "broker HTTP request failed")
+    ProviderError::Fixed(Code::new("http-failed"), "broker HTTP request failed")
 }
 
 fn invalid_response() -> ProviderError {
-    ProviderError::new(
-        "invalid-response",
+    ProviderError::Fixed(
+        Code::new("invalid-response"),
         "the private API returned an invalid response",
     )
 }
@@ -1134,7 +1198,7 @@ mod tests {
         };
         assert_eq!(error.code(), "invalid-response");
         assert_eq!(
-            error.message(),
+            error.to_string(),
             "the private API returned an invalid response"
         );
     }
@@ -1411,6 +1475,7 @@ mod tests {
             .expect("bounded frame list succeeds");
         let frames = output["frames"].as_array().expect("frames are an array");
         assert_eq!(frames.len(), MAX_FRAMES);
+        assert_eq!(output["recordsOmitted"], 3);
         assert_eq!(frames[0]["id"], "frame-00");
         assert_eq!(frames[MAX_FRAMES - 1]["id"], "frame-31");
         assert_eq!(output["truncated"], true);
@@ -1440,6 +1505,7 @@ mod tests {
         let frames = output["frames"].as_array().expect("frames are an array");
         assert!(!frames.is_empty());
         assert!(frames.len() < MAX_FRAMES);
+        assert_eq!(output["recordsOmitted"], MAX_FRAMES - frames.len());
         assert_eq!(output["truncated"], true);
         assert!(
             serde_json::to_vec(&output)
@@ -1477,6 +1543,7 @@ mod tests {
         assert!(truncated.len() <= MAX_NAME_BYTES);
         assert!(truncated.is_char_boundary(truncated.len()));
         assert_eq!(output["frames"][0]["nameTruncated"], true);
+        assert!(output.get("recordsOmitted").is_none());
         assert_eq!(output["frames"][1]["name"], exact_boundary);
         assert_eq!(output["frames"][1]["nameTruncated"], false);
     }
@@ -1549,7 +1616,7 @@ mod tests {
             }),
         )
         .expect_err("malformed identity fails without reflecting its resource");
-        let rendered = format!("{} {}", error.code(), error.message());
+        let rendered = format!("{} {error}", error.code());
         for sentinel in sentinels {
             assert!(!rendered.contains(sentinel), "error leaked {sentinel}");
         }
@@ -1573,7 +1640,10 @@ mod tests {
             .expect_err("non-200 must fail");
             assert_eq!(calls.get(), 1, "status {status} was retried");
             assert_eq!(error.code(), expected, "status {status}");
-            assert!(!error.message().contains("response-body-secret-sentinel"));
+            if status == 418 {
+                assert_eq!(error.to_string(), "Skylight answered 418");
+            }
+            assert!(!error.to_string().contains("response-body-secret-sentinel"));
         }
 
         for body in [b"not json".as_slice(), br#"{"data":null}"#.as_slice()] {
@@ -1593,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn every_transport_failure_collapses_raw_detail_to_bounded_http_failed() {
+    fn read_transport_failures_name_timeouts_and_connection_failures_without_raw_detail() {
         let detail = concat!(
             "raw-host-sentinel raw-path-sentinel raw-header-sentinel ",
             "raw-body-sentinel credential-value-sentinel raw-error-sentinel"
@@ -1624,18 +1694,17 @@ mod tests {
             .expect_err("transport failure must fail");
             assert_eq!(calls.get(), 1, "transport failure was retried");
             assert_eq!(error.code(), "http-failed");
-            assert_eq!(error.message(), "broker HTTP request failed");
-            assert!(error.message().len() < 64);
-            for sentinel in [
-                "raw-host-sentinel",
-                "raw-path-sentinel",
-                "raw-header-sentinel",
-                "raw-body-sentinel",
-                "credential-value-sentinel",
-                "raw-error-sentinel",
-            ] {
-                assert!(!error.message().contains(sentinel));
-            }
+            let (exit, expected) = match code {
+                HttpErrorCode::Dns => (1, "couldn't reach Skylight (dns); nothing was sent"),
+                HttpErrorCode::Connect => {
+                    (1, "couldn't reach Skylight (connect); nothing was sent")
+                }
+                HttpErrorCode::Tls => (1, "couldn't reach Skylight (tls); nothing was sent"),
+                HttpErrorCode::Timeout => (124, "Skylight didn't answer in time"),
+                _ => (1, "broker HTTP request failed"),
+            };
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(provider::Failure::code(&error).status().get(), exit);
         }
     }
 
@@ -1660,12 +1729,12 @@ mod tests {
             super::invalid_request(),
             super::http_failed(),
             super::invalid_response(),
-            super::status_error(401),
-            super::status_error(403),
-            super::status_error(404),
-            super::status_error(422),
-            super::status_error(429),
-            super::status_error(500),
+            super::status_error(401, false, &[]),
+            super::status_error(403, false, &[]),
+            super::status_error(404, false, &[]),
+            super::status_error(422, false, &[]),
+            super::status_error(429, false, &[]),
+            super::status_error(500, false, &[]),
         ];
         let expected = [
             (
@@ -1703,15 +1772,18 @@ mod tests {
                 "refused-input",
                 "Skylight refused the input (422) and changed nothing; check it against the command's --help",
             ),
-            ("rate-limited", "the private API rate limit was reached"),
+            (
+                "rate-limited",
+                "Skylight's rate limit was reached. Wait before trying again.",
+            ),
             (
                 "unexpected-status",
-                "the private API returned an unexpected status",
+                "Skylight answered 500; try again later",
             ),
         ];
         for (failure, (code, message)) in failures.iter().zip(expected) {
             assert_eq!(failure.code(), code);
-            assert_eq!(failure.message(), message);
+            assert_eq!(failure.to_string(), message);
         }
     }
 
@@ -1871,7 +1943,7 @@ mod tests {
             assert_eq!(calls.get(), 1);
             assert_eq!(error.code(), "invalid-response");
             assert_eq!(
-                error.message(),
+                error.to_string(),
                 "the private API returned an invalid response"
             );
         }
