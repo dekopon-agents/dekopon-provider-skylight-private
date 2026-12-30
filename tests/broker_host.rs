@@ -45,6 +45,23 @@ fn component() -> TestResult<PathBuf> {
 }
 
 #[test]
+fn component_contains_complete_pyskylight_notice_section() -> TestResult {
+    let bytes = std::fs::read(component()?)?;
+    // The linker also emits the static in the data segment. In a custom section the
+    // payload immediately follows the section name, so check both together.
+    let section = [
+        b".custom_section.dekopon_license_pyskylight".as_slice(),
+        include_bytes!("../LICENSE-pyskylight"),
+    ]
+    .concat();
+    assert!(
+        bytes.windows(section.len()).any(|window| window == section),
+        "built component is missing the complete LICENSE-pyskylight notice section"
+    );
+    Ok(())
+}
+
+#[test]
 fn sdk_component_fits_one_mib_and_preserves_broker_resource_limits() -> TestResult {
     let bytes = std::fs::metadata(component()?)
         .expect("built component")

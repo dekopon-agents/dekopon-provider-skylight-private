@@ -6,9 +6,8 @@
 //!
 //! Route evidence and the `attributes.name` / `attributes.label` fallback were adapted from
 //! `joshuaswarren/pyskylight` commit `69e4576b9035d71aacda9ade7a4afea05a663e94` (MIT). The
-//! CycloneDX SBOM release asset discloses this and every other dependency; there is no
-//! source-distribution notices file in this repository. This is a native Rust reimplementation;
-//! Python is not embedded.
+//! complete MIT notice is in `LICENSE-pyskylight` at the repository root and in a custom
+//! section of the Wasm component. This native Rust reimplementation does not embed Python.
 //!
 //! The `skylight` command word proposes the same capabilities from argv; see `commands`.
 
@@ -89,13 +88,9 @@ const MAX_PROJECTED_OUTPUT_BYTES: usize =
     MAX_COMPONENT_OUTPUT_BYTES - COMPONENT_OUTPUT_ENVELOPE_RESERVE;
 const NAME_TRUNCATION_MARKER: &str = "…";
 
-// Keep the repository license bundle in named core-Wasm custom sections. `wasm-tools component
-// new` preserves these bytes in the composed component. These statics are data only and do not
-// add an import or runtime authority.
-//
-// The source-distribution notices and locked shipped-Wasm inventory custom sections that used to
-// sit alongside these were dropped with `THIRD_PARTY_NOTICES.md` and `security/`; the CycloneDX
-// SBOM the shared release workflow generates is the disclosure now.
+// Keep the provider licenses and the MIT notice from `LICENSE-pyskylight` in named core-Wasm
+// custom sections. `wasm-tools component new` preserves them in the composed component without
+// adding imports or runtime authority.
 #[used]
 #[cfg_attr(
     target_arch = "wasm32",
@@ -110,6 +105,13 @@ static EMBEDDED_LICENSE_MIT: [u8; include_bytes!("../LICENSE-MIT").len()] =
 )]
 static EMBEDDED_LICENSE_APACHE: [u8; include_bytes!("../LICENSE-APACHE").len()] =
     *include_bytes!("../LICENSE-APACHE");
+#[used]
+#[cfg_attr(
+    target_arch = "wasm32",
+    unsafe(link_section = ".custom_section.dekopon_license_pyskylight")
+)]
+static EMBEDDED_LICENSE_PYSKYLIGHT: [u8; include_bytes!("../LICENSE-pyskylight").len()] =
+    *include_bytes!("../LICENSE-pyskylight");
 
 pub struct SkylightPrivate;
 

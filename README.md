@@ -463,10 +463,10 @@ provenance only; it is not the hash of a standalone release.
 
 Route and response-shape evidence is pinned to
 [`joshuaswarren/pyskylight`](https://github.com/joshuaswarren/pyskylight) commit
-`69e4576b9035d71aacda9ade7a4afea05a663e94`. The complete upstream MIT notice, and every other
-dependency's license, is disclosed in the CycloneDX SBOM the shared release workflow attaches to
-each release; there is no tracked `THIRD_PARTY_NOTICES.md` in this repository. This is a native
-Rust reimplementation; Python is not embedded.
+`69e4576b9035d71aacda9ade7a4afea05a663e94`. The complete upstream MIT notice is in
+[`LICENSE-pyskylight`](LICENSE-pyskylight) and in a custom section of the Wasm component
+distributed both as a release download and in the OCI image. This native Rust
+reimplementation does not embed Python.
 
 ## Python support matrix (all 146 registered commands)
 
