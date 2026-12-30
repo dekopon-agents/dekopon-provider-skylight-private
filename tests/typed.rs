@@ -1,4 +1,3 @@
-//! Real stdio component, broker-host and native boundaries; synthetic account data only.
 use std::{
     io::Write as _,
     path::PathBuf,
@@ -116,7 +115,6 @@ fn component_conforms_and_declares_only_broker_imports() -> TestResult {
     );
     let update = &manifest.capabilities[9].input_schema;
     assert_eq!(update["required"], json!(["frameId", "eventId"]));
-    // An update names at least one field beyond its two selectors.
     assert_eq!(update["minProperties"], 3);
     assert!(update["properties"].get("categoryIds").is_none());
     assert!(update["properties"].get("rrule").is_none());
@@ -422,8 +420,6 @@ fn all_eight_reads_retain_bounded_native_projections() -> TestResult {
     Ok(())
 }
 
-/// 20,000 JSON resources, 260,010 bytes (below the 256 KiB response limit). No real
-/// destination or credential is used; the testkit returns these bytes in process.
 fn near_limit_body(malformed: bool, descending: bool, capability: &str) -> Vec<u8> {
     let mut body = Vec::with_capacity(262_144);
     body.extend_from_slice(br#"{"data":["#);
@@ -585,7 +581,6 @@ fn native_invalid_input_diagnostics_do_not_echo_values() {
 
 #[test]
 fn real_component_refuses_ephemeral_fixture_authority_before_http() -> TestResult {
-    // Testkit's HTTPS server uses a non-443 port. No fixture may redirect the fixed private URL.
     for hostname in [HOST, "other.invalid"] {
         let fixture = HttpScript::new(hostname, "GET", response(account_fixture()));
         let harness = Harness::<SkylightPrivate>::get(component()).http(fixture);

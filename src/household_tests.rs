@@ -399,7 +399,6 @@ fn household_count_text_byte_response_limits_and_sanitized_statuses() {
     assert_eq!(output["truncated"], true);
     assert!(output["lists"][0]["label"].as_str().unwrap().ends_with('…'));
     let records: Vec<_> = (0..64).map(|i|json!({"id":format!("{i:03}{}","\0".repeat(125)),"attributes":{"summary":"\0".repeat(256),"starts_at":"\0".repeat(256),"ends_at":"\0".repeat(256)}})).collect();
-    // Large escaping can consume the response budget as well; choose a response-bounded subset.
     let output = invoke(Read::Events, json!({"data":&records[..40]})).unwrap();
     let retained = output["events"].as_array().unwrap().len();
     assert!(retained < 40);
@@ -833,7 +832,6 @@ fn write_input(write: Mutation) -> Value {
         Mutation::TaskDelete => json!({"frameId":"frame-test", "taskId":"chore-7"}),
     }
 }
-/// Every selector a write's route takes, and its required non-selector field.
 fn write_required(write: Mutation) -> &'static [&'static str] {
     match write {
         Mutation::EventCreate => &["frameId", "summary"],
@@ -850,7 +848,6 @@ fn write_required(write: Mutation) -> &'static [&'static str] {
         _ => &["frameId", "listId", "itemId"],
     }
 }
-/// The returned record and its output key for each resource.
 fn write_record(write: Mutation) -> (&'static str, &'static str, Value) {
     match write {
         Mutation::EventCreate | Mutation::EventUpdate | Mutation::EventDelete => (
@@ -894,7 +891,6 @@ fn write_response(status: u16, body: &[u8]) -> Response {
     }
 }
 
-/// The fixed write request: three read headers plus `content-type`, never a credential.
 fn assert_write_request(request: &Request, method: &str, uri: &str, body: &[u8]) {
     assert_eq!(request.method, method);
     assert_eq!(request.uri, uri);
@@ -940,7 +936,6 @@ fn each_event_write_sends_one_request_with_its_exact_method_uri_headers_and_json
             format!("{base}/event-7"),
             br#"{"summary":"Dentist moved","all_day":true}"#,
         ),
-        // DELETE still names its media type, with an empty body.
         (Mutation::EventDelete, "DELETE", format!("{base}/event-7"), b""),
     ];
     for (write, method, uri, body) in cases {
@@ -955,7 +950,6 @@ fn each_event_write_sends_one_request_with_its_exact_method_uri_headers_and_json
         assert_eq!(calls.get(), 1, "{write:?} must send exactly once");
         assert_eq!(output, json!({"ok": true}));
     }
-    // A minimal create sends only its summary: absent optional fields are omitted, never null.
     Mutation::EventCreate
         .invoke(
             json!({"frameId":"frame-test","summary":"Dentist"}),
@@ -990,8 +984,6 @@ fn write_2xx_responses_project_the_record_or_succeed_without_one_and_never_invit
             .invoke(write_input(write), |_| Ok(write_response(204, b"")))
             .unwrap();
         assert_eq!(output, json!({"ok": true}), "{write:?}");
-        // The write applied: an unprojectable or oversized record is a success without a
-        // record, never an error a caller would retry.
         let oversized = vec![b' '; MAX_RESPONSE_BODY_BYTES + 1];
         for status in [200, 201] {
             for body in [
@@ -1026,7 +1018,6 @@ fn write_2xx_responses_project_the_record_or_succeed_without_one_and_never_invit
             assert_eq!(error.code(), code, "{write:?} {status}");
         }
     }
-    // Reads keep their 200-only contract: a write status is not a read success.
     for status in [201, 204] {
         let error = Read::Lists
             .invoke(input(Read::Lists), |_| {
@@ -1179,7 +1170,6 @@ fn malformed_event_write_inputs_are_refused_before_any_http() {
     ] {
         cases.push((Mutation::EventCreate, field, value));
     }
-    // Update accepts neither categories nor recurrence (INVENTORY row 8).
     cases.push((Mutation::EventUpdate, "categoryIds", json!(["category-1"])));
     cases.push((Mutation::EventUpdate, "rrule", json!(["RRULE:FREQ=DAILY"])));
     cases.push((Mutation::EventDelete, "summary", json!("Dentist")));
@@ -1201,13 +1191,11 @@ fn malformed_event_write_inputs_are_refused_before_any_http() {
             assert!(write.uri(&bad).is_err());
         }
     }
-    // An update must change something.
     assert!(
         Mutation::EventUpdate
             .uri(&json!({"frameId":"frame-test","eventId":"event-7"}))
             .is_err()
     );
-    // Accepted edges: bare dates, UTC, fractions, 16 categories and rules, 256-byte text.
     let sixteen: Vec<String> = (0..16).map(|n| format!("category-{n}")).collect();
     for (field, value) in [
         ("startsAt", json!("2028-02-29")),
@@ -1428,7 +1416,6 @@ fn each_list_item_write_sends_one_request_with_its_exact_method_uri_headers_and_
             format!("{base}/item-7"),
             br#"{"label":"Oat milk","status":"pending","position":3}"#,
         ),
-        // Completing without a status completes; `pending` reopens.
         (
             Mutation::ItemComplete,
             write_input(Mutation::ItemComplete),
@@ -1519,7 +1506,6 @@ fn malformed_list_item_write_inputs_are_refused_before_any_http() {
             .unwrap_err();
         assert_eq!(error.code(), "invalid-input", "{write:?} {field}={value}");
     }
-    // An item update must change something; position 0 and 1,000,000 are the accepted bounds.
     let selectors = json!({"frameId":"frame-test","listId":"list-test","itemId":"item-7"});
     assert!(Mutation::ItemUpdate.uri(&selectors).is_err());
     for position in [0, 1_000_000] {
@@ -1781,7 +1767,6 @@ fn malformed_list_write_inputs_are_refused_before_any_http() {
             .unwrap_err();
         assert_eq!(error.code(), "invalid-input", "{write:?} {field}={value}");
     }
-    // A list update must change something; a palette name and a 32-byte color are accepted.
     let selectors = json!({"frameId":"frame-test","listId":"list-test"});
     assert!(Mutation::ListUpdate.uri(&selectors).is_err());
     for color in ["blue", "x".repeat(32).as_str()] {
@@ -1926,7 +1911,6 @@ fn each_category_write_sends_one_request_with_its_exact_method_uri_headers_and_j
             format!("{base}/category-7"),
             br#"{"label":"Swimming"}"#,
         ),
-        // The one write with a query: the reassignment target, a bounded selector.
         (
             Mutation::CategoryDelete,
             write_input(Mutation::CategoryDelete),
@@ -1983,7 +1967,6 @@ fn malformed_category_write_inputs_are_refused_before_any_http() {
         cases.push((Mutation::CategoryDelete, "reassignToId", json!(value)));
     }
     cases.push((Mutation::CategoryDelete, "reassignToId", Value::Null));
-    // Reassigning a category to itself is refused rather than sent.
     cases.push((
         Mutation::CategoryDelete,
         "reassignToId",
@@ -1998,7 +1981,6 @@ fn malformed_category_write_inputs_are_refused_before_any_http() {
             .unwrap_err();
         assert_eq!(error.code(), "invalid-input", "{write:?} {field}={value}");
     }
-    // A category update must change something.
     assert!(
         Mutation::CategoryUpdate
             .uri(&json!({"frameId":"frame-test","categoryId":"category-7"}))
@@ -2155,7 +2137,6 @@ fn media_reads_are_fixed_gets_and_cli_matches_every_manifest_entry() {
     ];
     assert_eq!(cases.len(), MEDIA_READS.len());
     for (read, verb, path) in cases {
-        // No query: page and page_token are never sent, so pagination is never followed.
         assert_eq!(
             read.uri(&input(read)).unwrap(),
             format!("{FRAMES_URI}/frame-test{path}")
@@ -2282,7 +2263,6 @@ fn media_projections_keep_ids_and_text_and_never_forward_media_urls() {
             "category-7"
         );
     }
-    // A non-string caption is treated as absent rather than failing the whole read.
     let output = invoke(
         Read::Albums,
         json!({"data": [{"id": "album-1", "attributes": {"title": "Synthetic album", "caption": {"x": 1}}}]}),
@@ -2290,7 +2270,6 @@ fn media_projections_keep_ids_and_text_and_never_forward_media_urls() {
     .unwrap();
     assert_eq!(output["albums"][0]["title"], "Synthetic album");
     assert_eq!(output["albums"][0]["caption"], Value::Null);
-    // A media read rejects a malformed envelope like every other read.
     for body in [json!({}), json!({"data": "x"}), json!([])] {
         assert_eq!(
             invoke(Read::Messages, body).unwrap_err().code(),
@@ -2339,7 +2318,6 @@ fn media_reads_project_included_resources_as_type_and_id_only() {
             assert!(!rendered.contains(sentinel), "{read:?} leaked {sentinel}");
         }
     }
-    // Household reads keep their typed included attributes.
     let lists = invoke(
         Read::Lists,
         json!({"data": [], "included": [{"type": "category", "id": "category-7", "attributes": {"label": "Kept"}}]}),
@@ -2381,7 +2359,6 @@ fn truncated_media_text_marks_the_record_and_the_output_truncated() {
 #[test]
 fn media_records_never_decode_household_attribute_names() {
     let long = "x".repeat(MAX_NAME_BYTES + 1);
-    // Shapes a household record would refuse: they are never read on a media record.
     let record = json!({"id": "message-1", "type": "message", "attributes": {
         "caption": "Beach",
         "location": {"lat": "location-sentinel"},
@@ -2393,7 +2370,6 @@ fn media_records_never_decode_household_attribute_names() {
         "description": long,
         "label": long
     }});
-    // An included category whose long label the identity projection drops.
     let included = json!([{"type": "category", "id": "category-7", "attributes": {"label": long, "position": "x"}, "relationships": {"list": {"data": "not-a-link"}}}]);
     for read in MEDIA_READS {
         let single = matches!(read, Read::Message | Read::MonthInReview);
@@ -2411,7 +2387,6 @@ fn media_records_never_decode_household_attribute_names() {
         assert!(!rendered.contains("name-sentinel"), "{read:?}");
         assert!(!rendered.contains("location-sentinel"), "{read:?}");
     }
-    // Household records no longer count media text toward truncation.
     let lists = invoke(
         Read::Lists,
         json!({"data": [{"id": "list-1", "attributes": {"label": "Groceries", "caption": long, "title": long, "body": long}}]}),
@@ -2446,7 +2421,6 @@ fn each_task_write_sends_one_request_with_its_exact_method_uri_headers_and_json_
             format!("{base}/chore-7"),
             br#"{"summary":"Feed both cats","reward_points":10}"#,
         ),
-        // Completing without a status completes; `pending` reopens.
         (
             Mutation::TaskComplete,
             write_input(Mutation::TaskComplete),
@@ -2552,7 +2526,6 @@ fn malformed_task_write_inputs_are_refused_before_any_http() {
             .unwrap_err();
         assert_eq!(error.code(), "invalid-input", "{write:?} {field}={value}");
     }
-    // A task update must change something; the reward bounds 0 and 1,000 are accepted.
     let selectors = json!({"frameId":"frame-test","taskId":"chore-7"});
     assert!(Mutation::TaskUpdate.uri(&selectors).is_err());
     for points in [0, 1_000] {

@@ -1,15 +1,5 @@
-//! An explicitly unsupported proof of concept for bounded reads from Skylight's private app API.
-//!
-//! This broker-only guest fixes request routes, accepts only capability-specific selectors, and
-//! projects untrusted JSON:API responses into small typed outputs. It never sets `authorization`:
-//! the broker may inject one destination-bound credential only after validating the guest request.
-//!
-//! Route evidence and the `attributes.name` / `attributes.label` fallback were adapted from
-//! `joshuaswarren/pyskylight` commit `69e4576b9035d71aacda9ade7a4afea05a663e94` (MIT). The
-//! complete MIT notice is in `LICENSE-pyskylight` at the repository root and in a custom
-//! section of the Wasm component. This native Rust reimplementation does not embed Python.
-//!
-//! The `skylight` command word proposes the same capabilities from argv; see `commands`.
+// Routes and the name-or-label fallback are adapted from `joshuaswarren/pyskylight` commit
+// `69e4576b9035d71aacda9ade7a4afea05a663e94` (MIT).
 
 use std::collections::{BTreeMap, HashSet};
 use std::{fmt, io::Write, marker::PhantomData};
@@ -34,9 +24,8 @@ mod household;
 #[cfg(test)]
 mod household_tests;
 
-// The crate is `cdylib` alone so release builds get LTO, which leaves no `rlib` for integration
-// tests to link. These two native-boundary suites therefore compile here, unchanged, and still name
-// the crate by its public path.
+// The crate is a `cdylib` alone, or release builds lose LTO, so these suites compile here instead
+// of linking to it.
 #[cfg(test)]
 extern crate self as dekopon_skylight_private_provider;
 #[cfg(test)]
@@ -50,8 +39,6 @@ mod typed;
 const ACCOUNT_CAPABILITY: &str = "skylight-private.account.read";
 #[cfg(test)]
 const FRAMES_CAPABILITY: &str = "skylight-private.frames.list";
-/// The word an agent's shell types to reach this provider: not reserved by the shell, and free of
-/// the `.`, `-`, and `_` separators that would let it parse as a capability identifier.
 const COMMAND_WORD: &str = "skylight";
 const DEFAULT_BASE: Base = Base::from_static("https://app.ourskylight.com");
 const ACCOUNT_URI: &str = "/api/user";
@@ -68,11 +55,10 @@ fn default_base() -> Base {
     DEFAULT_BASE
 }
 const ACCEPT_JSON: &str = "application/json";
-// Skylight answers 422 to chores reads with `include_up_for_grabs=true` without this version:
+// Skylight answers 422 to chores reads with `include_up_for_grabs=true` without this version.
+// Whether writes need it is unknown.
 // https://github.com/chrischall/skylight-mcp/blob/main/docs/MOBILE_API_FINDINGS.md
 const SKYLIGHT_API_VERSION: &str = "2026-05-01";
-/// Constant and Dekopon-specific so the guest neither impersonates upstream software nor exposes
-/// input through a header side channel.
 const USER_AGENT: &str =
     "dekopon-skylight-private-provider/0.1 (+https://github.com/dekopon-agents/dekopon)";
 
@@ -81,16 +67,14 @@ const MAX_NAME_BYTES: usize = 256;
 const MAX_FRAMES: usize = 32;
 const MAX_RESPONSE_BODY_BYTES: usize = 256 * 1024;
 const MAX_COMPONENT_OUTPUT_BYTES: usize = 32 * 1024;
-/// Leave room for the terminating newline and future bounded projection metadata, so each
-/// emitted stdout line stays below the 32 KiB component-output budget.
+// Leave room for the terminating newline and future bounded projection metadata, so each emitted
+// stdout line stays below the 32 KiB component-output budget.
 const COMPONENT_OUTPUT_ENVELOPE_RESERVE: usize = 128;
 const MAX_PROJECTED_OUTPUT_BYTES: usize =
     MAX_COMPONENT_OUTPUT_BYTES - COMPONENT_OUTPUT_ENVELOPE_RESERVE;
 const NAME_TRUNCATION_MARKER: &str = "…";
 
-// Keep the provider licenses and the MIT notice from `LICENSE-pyskylight` in named core-Wasm
-// custom sections. `wasm-tools component new` preserves them in the composed component without
-// adding imports or runtime authority.
+// The licenses travel in custom sections, which `wasm-tools component new` keeps.
 #[used]
 #[cfg_attr(
     target_arch = "wasm32",
@@ -167,9 +151,6 @@ impl Provider for SkylightPrivate {
 #[serde(deny_unknown_fields)]
 pub struct EmptyInput {}
 
-/// Declares one fixed-route capability. The six-argument form is a read: GET, `ReadOnly`, `Medium`
-/// and no request body. The full form names the method, effect, risk and a typed body builder; a
-/// body builder returning `None` sends no body.
 macro_rules! read_capability {
     ($name:ident, $suffix:literal, $description:literal, $input:ty, $uri:expr, $project:expr) => {
         read_capability!(
@@ -232,7 +213,6 @@ macro_rules! read_capability {
     };
 }
 
-/// A write answered 204 has no record to project.
 fn no_content_output() -> Value {
     json!({"ok": true})
 }
@@ -745,10 +725,6 @@ fn validate_empty_input(input: Value) -> Result<(), ProviderError> {
         .map_err(|_| invalid_input())
 }
 
-/// Performs exactly one broker call with the capability's fixed method and maps all host detail
-/// away. A GET carries no body and no content-type and succeeds only on 200. A write always
-/// carries `content-type: application/json` (DELETE too, with an empty body) and succeeds on 200
-/// or 201 with the returned record (empty when oversized), or on 204, which yields `None`.
 fn send_once<F>(
     method: &'static str,
     uri: &str,
@@ -786,8 +762,8 @@ where
         (_, status) => return Err(status_error(status, write, &response.headers)),
     }
     if response.body.len() > MAX_RESPONSE_BODY_BYTES {
-        // A write's 200 or 201 means the change applied: hand back no record rather than an error,
-        // so the write projection reports success without one and a caller does not retry.
+        // A write's 200 or 201 means it happened, so give no record rather than an error that
+        // invites a retry.
         return if write {
             Ok(Some(Vec::new()))
         } else {
@@ -801,9 +777,7 @@ fn header(name: &'static str, value: &'static str) -> Result<Header, ProviderErr
     Header::text(name, value).map_err(|_| invalid_request())
 }
 
-/// Forces JSON object syntax while still delegating field-level duplicate detection and unknown
-/// field discarding to serde's derived map visitor. Derived structs also accept positional arrays;
-/// wrapping every API object closes that otherwise-surprising representation.
+// serde lets a derived struct be a JSON array; this accepts only an object.
 #[derive(Debug, Default)]
 struct JsonObject<T>(T);
 
@@ -857,14 +831,12 @@ struct FramesEnvelope {
 #[derive(Debug, Deserialize)]
 struct FrameResource {
     id: String,
-    /// Missing attributes mean an unnamed frame; a present non-object is invalid.
     #[serde(default)]
     attributes: JsonObject<FrameAttributes>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct FrameAttributes {
-    /// A present value must be a string. `null` is not silently treated as an absent field.
     #[serde(default, deserialize_with = "present_string")]
     name: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
@@ -907,9 +879,8 @@ impl<'a> FramesOutput<'a> {
     }
 }
 
-/// Streaming frame-array projection. Every resource is fully deserialized and every ID is retained
-/// in `seen` for exact duplicate detection, but only the 32 lexicographically smallest projected
-/// records survive. This avoids materializing and sorting an attacker-sized response array.
+// Keep every ID for duplicate detection, including evicted IDs, but retain only the 32 smallest
+// frames to bound memory use.
 #[derive(Debug)]
 struct FrameResources {
     smallest: BTreeMap<String, ProjectedFrame>,
@@ -1031,16 +1002,14 @@ fn validate_id(id: &str) -> Result<(), ProviderError> {
 }
 
 fn decode_account(body: &[u8]) -> Result<AccountEnvelope, ProviderError> {
-    // Decode directly so serde's generated map visitors reject duplicate known members instead of
-    // allowing `Value`'s last-member-wins behavior to hide malformed data.
+    // Not through `Value`, which keeps the last of two members with one name instead of refusing
+    // them.
     serde_json::from_slice::<JsonObject<AccountEnvelope>>(body)
         .map(|object| object.0)
         .map_err(|_| invalid_response())
 }
 
 fn decode_frames(body: &[u8]) -> Result<FramesEnvelope, ProviderError> {
-    // `FrameResources` consumes the array incrementally; all parse and visitor detail collapses to
-    // the single stable invalid-response failure at this boundary.
     serde_json::from_slice::<JsonObject<FramesEnvelope>>(body)
         .map(|object| object.0)
         .map_err(|_| invalid_response())
@@ -1264,7 +1233,6 @@ mod tests {
                 assert_eq!(capability.effect, EffectKind::ReadOnly, "{id}");
                 assert_eq!(capability.risk, RiskLevel::Medium, "{id}");
             } else {
-                // Not ReadOnly, so the broker never adds it to `skylight-private:read-only`.
                 assert_eq!(capability.effect, EffectKind::ExternalWrite, "{id}");
                 let (_, risk) = writes.iter().find(|(write, _)| *write == id).unwrap();
                 assert_eq!(capability.risk, *risk, "{id}");

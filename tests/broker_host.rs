@@ -1,4 +1,4 @@
-//! Broker-authorized real-component refusal tests. No call may reach a private host.
+// Broker-authorized real-component refusal tests. No call may reach a private host.
 use std::{
     io::{Read as _, Write as _},
     net::TcpListener,
@@ -47,8 +47,7 @@ fn component() -> TestResult<PathBuf> {
 #[test]
 fn component_contains_complete_pyskylight_notice_section() -> TestResult {
     let bytes = std::fs::read(component()?)?;
-    // The linker also emits the static in the data segment. In a custom section the
-    // payload immediately follows the section name, so check both together.
+    // Check the section name too, since the linker also puts the notice in the data segment.
     let section = [
         b".custom_section.dekopon_license_pyskylight".as_slice(),
         include_bytes!("../LICENSE-pyskylight"),
@@ -98,7 +97,6 @@ async fn real_component_fuel_exhaustion_refuses_even_description_before_http() -
     };
     assert!(matches!(error, BrokerHostError::Instantiate { .. }));
     assert!(format!("{error:?}").contains("all fuel consumed"));
-    // The broker never constructed an authorized invocation or connected to a host.
     Ok(())
 }
 fn grant(authority: &str, method: &str, bytes: u64) -> ExecutionConstraints {
@@ -137,7 +135,6 @@ fn authorized(
         "skylight-private".parse()?,
         "skylight-test-decision".to_owned(),
         "skylight-test-broker".parse::<PrincipalId>()?,
-        // The broker requires a 64-hex-digit policy digest; a synthetic one, as the testkit uses.
         "a".repeat(64),
         constraints,
     )?)
@@ -306,7 +303,6 @@ const CHORES_TARGET: &str = "/skylight/api/frames/frame-test/chores";
 const CATEGORIES_TARGET: &str = "/skylight/api/frames/frame-test/categories";
 const LISTS_TARGET: &str = "/skylight/api/frames/frame-test/lists";
 const ITEMS_TARGET: &str = "/skylight/api/frames/frame-test/lists/list-test/list_items";
-/// The same bytes the native create test pins (`src/household_tests.rs`).
 const CREATE_BODY: &str = r#"{"summary":"Dentist","starts_at":"2028-03-11T09:00:00-05:00","ends_at":"2028-03-11T10:00:00-05:00","all_day":false,"timezone":"America/New_York","category_ids":["category-1","category-2"],"rrule":["RRULE:FREQ=WEEKLY;COUNT=2"]}"#;
 
 fn create_input() -> Value {
@@ -435,16 +431,12 @@ fn writes() -> [(&'static str, &'static str, Value, String); 18] {
     ]
 }
 
-/// One request exactly as the loopback consumer received it.
 struct Captured {
     request_line: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
-/// A plaintext loopback consumer that keeps the complete request and answers one fixed response.
-/// The broker reaches it only under `allow_plaintext_loopback`; the guest's bytes do not depend on
-/// the scheme, which comes from the owner `baseUrl` setting.
 fn loopback_consumer(
     status: &'static str,
     body: &'static str,
@@ -507,7 +499,6 @@ fn loopback_grant(port: u16, method: &str) -> TestResult<ExecutionConstraints> {
     Ok(constraints)
 }
 
-/// Invokes the built component with captured stdout, as the broker would for an agent.
 async fn invoke_loopback(
     registry: &BrokerProviderRegistry,
     capability: &str,
@@ -629,7 +620,6 @@ async fn smoke_the_built_component_posts_the_exact_event_body_and_a_get_only_gra
     let projected: Value = serde_json::from_slice(&stdout).unwrap();
     assert_eq!(projected["event"]["id"], "event-synthetic");
 
-    // Today's deployment allows GET only: the same call is refused before any HTTP.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (result, _) = invoke_loopback(
@@ -727,8 +717,6 @@ async fn each_write_runs_only_under_its_exact_method_and_never_under_a_get_only_
     Ok(())
 }
 
-/// The nine media reads, each with its input, the exact target the consumer must see (with the
-/// owner `baseUrl` prefix) and a synthetic answer of the right envelope shape.
 fn media_reads() -> [(
     &'static str,
     Value,
