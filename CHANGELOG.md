@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0] - 2026-12-30
+
+- Include pyskylight’s MIT notice in source and Wasm (#43)
+
+## [0.14.0] - 2026-12-29
+
+- Document scheduled Skylight refresh and a separate event creation grant (#42)
+
+## [0.13.0] - 2026-12-29
+
+- Explain uncertain Skylight writes, date rules and omitted records (#41)
+
+## [0.12.0] - 2026-12-28
+
+- Preserve household query encoding under strict panic checks (#40)
+
+## [0.11.0] - 2026-12-26
+
+- fix: name the words --kind, --status, --include and --filter take, in help and in the refusal (#39)
+- Release from main, without a pull request (#38)
+
 ## [0.10.0] - 2026-12-25
 
 ### Changed
