@@ -1,4 +1,3 @@
-//! Pure CLI parsing: no HTTP or piped data is read before broker authorization.
 use clap::{
     Parser, Subcommand,
     builder::{PossibleValue, TypedValueParser},
@@ -26,8 +25,7 @@ pub struct Args {
     command: Command,
 }
 
-/// The fixed words a flag takes, shared with the input schema. clap's own word check repeats the
-/// refused value; this one names only the flag and its words.
+// clap's own check would repeat the refused value; this one names only the flag and its words.
 #[derive(Clone)]
 struct OneOf(&'static [&'static str]);
 
@@ -679,8 +677,6 @@ pub fn propose(args: Args) -> Result<Proposal<SkylightPrivate>, Usage> {
     Ok(proposal)
 }
 
-/// Refuses argv the capability itself would refuse, so a proposal never carries an invalid input.
-/// `validate` is the capability's own full-input check (a write's route check validates its body).
 fn checked<C: Capability<Provider = SkylightPrivate>>(
     input: C::Input,
     validate: impl FnOnce(&serde_json::Value) -> Result<String, crate::ProviderError>,

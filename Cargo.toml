@@ -45,10 +45,7 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
-# Size budget for the 1 MiB component ceiling (README "Build and verification"). `opt-level = "z"`
-# optimises for size, `lto = "fat"` with one codegen unit optimises across crates, and
-# `strip = "symbols"` drops the symbol name section. The trade: wasm backtraces lose function
-# names, and code favours size over speed. wasm32 already defaults to `panic = "abort"`.
+# These keep the component under its 1 MiB ceiling. The price is wasm backtraces without function names.
 [profile.release]
 codegen-units = 1
 lto = "fat"

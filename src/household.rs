@@ -1,4 +1,3 @@
-//! Bounded source-backed household reads. Linkage is evidence, not person identity.
 use super::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -181,7 +180,6 @@ pub(crate) const READS: [Read; 6] = [
     Read::Items,
     Read::Tasks,
 ];
-/// Photo, message, album and month-in-review reads (INVENTORY rows 88-111, B11).
 #[cfg(test)]
 pub(crate) const MEDIA_READS: [Read; 9] = [
     Read::Messages,
@@ -199,6 +197,7 @@ pub(crate) const EVENT_RANGE: &str =
     "--to must be 1 to 31 days after --from; for one day, use the next day";
 pub(crate) const TASK_RANGE: &str =
     "--before must be 0 to 31 days after --after; for one day, use the same date";
+// Only this exact combination was seen working in Skylight's calendar.
 pub(crate) const EVENT_INCLUDE: &str = "categories,calendar_account,event_notification_setting";
 pub(crate) const TASK_FILTER: &str = "linked_to_profile";
 
@@ -316,7 +315,6 @@ impl Read {
         }
     }
 
-    /// The manifest descriptions of the media reads; their `read_capability!` calls repeat them.
     #[cfg(test)]
     fn media_description(self) -> &'static str {
         match self {
@@ -366,7 +364,6 @@ impl Read {
         Ok(match self {
             Self::Categories => format!("{base}/categories"),
             Self::Lists => format!("{base}/lists"),
-            // Pagination is never followed: the first page is all a read returns.
             Self::Messages => format!("{base}/messages"),
             Self::Message => format!("{base}/messages/{}", selector("messageId")?),
             Self::MessageLikes => format!("{base}/messages/{}/all_likes", selector("messageId")?),
@@ -380,6 +377,7 @@ impl Read {
             }
             Self::MonthInReview => format!("{base}/month_in_review"),
             Self::MonthInReviews => format!("{base}/month_in_reviews"),
+            // The browser showed items in list detail. Only client source suggests a separate GET.
             Self::List | Self::Items => {
                 let list = field("listId")?;
                 safe_segment(list)?;
@@ -393,6 +391,7 @@ impl Read {
                 )
             }
             Self::Tasks => {
+                // The site used equal dates for one day. All four flag combinations worked.
                 let after = field("after")?;
                 let before = field("before")?;
                 if !(0..=31).contains(&(ordinal(before)? - ordinal(after)?)) {
@@ -483,8 +482,7 @@ impl Read {
     }
 }
 
-// Calendar event writes. Selectors, bounds and body fields follow INVENTORY rows 7-9; the body is
-// flat snake_case JSON with absent fields omitted, as pyskylight `client.py:168-185` sends it.
+// pyskylight sends this body as flat snake_case JSON and leaves absent fields out.
 const EVENT_TIME_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2}))?$";
 const MAX_EVENT_TIME_BYTES: usize = 64;
 const MAX_EVENT_LIST: usize = 16;
@@ -667,7 +665,6 @@ fn present_texts<'de, D: Deserializer<'de>>(
     Vec::<String>::deserialize(deserializer).map(Some)
 }
 
-/// The fixed write body: field order and names are the wire contract, never caller-chosen.
 #[derive(Default, Serialize)]
 struct EventBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -686,8 +683,6 @@ struct EventBody<'a> {
     rrule: Option<Vec<&'a str>>,
 }
 
-// List item writes: INVENTORY rows 23 and 38-40. Status is limited to the two values the item
-// projection knows (`pending`, `completed`).
 const MAX_ITEM_POSITION: u64 = 1_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -832,8 +827,7 @@ fn present_position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option
     u64::deserialize(deserializer).map(Some)
 }
 
-// List writes: INVENTORY rows 35-37. `hide_from_frame` stays out: the read side knows
-// `hide_on_device`, so the two disagree. `kind` takes pyskylight's documented values.
+// `hide_from_frame` stays out: reads report a different flag, `hide_on_device`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ListCreateInput {
@@ -919,8 +913,6 @@ impl ListUpdateInput {
     }
 }
 
-// Category writes: INVENTORY rows 44-47. Create and find-or-create both require a label and a
-// color (pyskylight `cli.py:748-761`); delete may name one category to reassign items to.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CategoryInput {
@@ -1025,9 +1017,8 @@ struct CategoryBody<'a> {
     color: Option<&'a str>,
 }
 
-// Task (chore) writes: INVENTORY rows 30 and 32-34. `start_time`, `recurring_until` and the
-// completion's `instance_time` stay out (the read side discards them, formats unverified), as does
-// delete's `apply_to` (values unknown). Status takes the two live-observed values.
+// `start_time`, `recurring_until`, the completion's `instance_time` and delete's `apply_to` stay
+// out, because nobody knows their formats or values.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskCreateInput {
@@ -1289,7 +1280,6 @@ struct TaskBody<'a> {
     instance_date: Option<&'a str>,
 }
 
-/// The fixed list body, in pyskylight's field order.
 #[derive(Default, Serialize)]
 struct ListBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1300,7 +1290,6 @@ struct ListBody<'a> {
     kind: Option<&'a str>,
 }
 
-/// The fixed list item body, in pyskylight's field order.
 #[derive(Default, Serialize)]
 struct ItemBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1313,7 +1302,6 @@ struct ItemBody<'a> {
     position: Option<u64>,
 }
 
-// Variants name resource then verb; later batches add other resources' writes here.
 #[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mutation {
@@ -1413,7 +1401,6 @@ impl Mutation {
         }
     }
 
-    /// Every accepted input field; the first group is required.
     fn fields(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
             Self::EventCreate => (
@@ -1447,6 +1434,7 @@ impl Mutation {
             }
             Self::CategoryUpdate => (&["frameId", "categoryId"], &["label", "color"]),
             Self::CategoryDelete => (&["frameId", "categoryId"], &["reassignToId"]),
+            // Skylight answers 422 to a new chore without a category.
             Self::TaskCreate => (
                 &["frameId", "summary", "categoryId"],
                 &[
@@ -1478,8 +1466,6 @@ impl Mutation {
         }
     }
 
-    /// Validates the whole input and returns the fixed route and body; both public halves call it,
-    /// so neither can run on an input the other would refuse.
     fn request(self, input: &Value) -> Result<(String, Option<Vec<u8>>), ProviderError> {
         let object = input.as_object().ok_or_else(invalid_household_input)?;
         let (required, optional) = self.fields();
@@ -1531,7 +1517,6 @@ impl Mutation {
                 _ => format!("{base}/{}", selector("categoryId")?),
             };
             if self == Self::CategoryDelete {
-                // The only query any write sends: a selector, so it needs no encoding.
                 return Ok(match text("reassignToId")? {
                     None => (path, None),
                     Some(target) => {
@@ -1708,9 +1693,8 @@ impl Mutation {
         }
     }
 
-    /// A 200 or 201 projects the written record, DELETE included. The write has applied by then,
-    /// so a record that cannot be projected still succeeds, marked `recordProjected:false`,
-    /// rather than failing and inviting a retry that would repeat the write.
+    // The write has already happened, so a record that cannot be read still succeeds: an error
+    // would invite a retry that writes twice.
     pub(crate) fn project_body(self, body: &[u8]) -> Result<Value, ProviderError> {
         let projected = match self {
             Self::EventCreate | Self::EventUpdate | Self::EventDelete => {
@@ -1737,10 +1721,10 @@ impl Mutation {
 }
 
 pub(crate) const LIST_KINDS: [&str; 2] = ["shopping", "to_do"];
+// Only these statuses appeared in chore responses. We saw `skipped` only in client source.
 pub(crate) const TASK_STATUSES: [&str; 2] = ["pending", "complete"];
 const MAX_REWARD_POINTS: u64 = 1_000;
 
-/// Builds a task body from an input whose keys `request` already checked against `fields`.
 fn task_body<'a>(
     write: Mutation,
     object: &'a serde_json::Map<String, Value>,
@@ -1801,12 +1785,10 @@ fn task_body<'a>(
     })
 }
 
-/// 1-32 bytes with no whitespace or control characters: an emoji or a short icon token.
 fn valid_emoji(value: &str) -> bool {
     (1..=32).contains(&value.len()) && !value.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// A color token: 1-32 ASCII letters, digits, `#`, `_` or `-` (a hex code or a palette name).
 fn valid_color(value: &str) -> bool {
     (1..=32).contains(&value.len())
         && value
@@ -1814,7 +1796,7 @@ fn valid_color(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"#_-".contains(&b))
 }
 
-/// `#RRGGBB`, the only color form a list create is known to accept.
+// Skylight answers 422 to a new list without a color, or with a name such as `blue`.
 fn valid_hex_color(value: &str) -> bool {
     value
         .strip_prefix('#')
@@ -1849,8 +1831,8 @@ fn valid_rule(value: &str) -> bool {
         && value.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
-/// `YYYY-MM-DD`, or that date with `THH:MM[:SS[.fraction]]` and `Z` or `±HH:MM`. Skylight reads a
-/// clock time without an offset as UTC whatever the timezone field says, so one is refused.
+// Skylight reads a clock time without an offset as UTC, whatever the timezone field says, so refuse
+// one.
 fn valid_event_time(value: &str) -> bool {
     fn two(bytes: &[u8], max: u8) -> bool {
         bytes.len() == 2
@@ -1957,7 +1939,6 @@ fn encode_query_preserves_unreserved_bytes_and_escapes_utf8_in_uppercase() {
     );
 }
 
-/// Gregorian date validation without a clock, timezone database or local-time assumptions.
 fn ordinal(date: &str) -> Result<i32, ProviderError> {
     let invalid_date = || {
         ProviderError::Fixed(
@@ -2000,7 +1981,7 @@ fn ordinal(date: &str) -> Result<i32, ProviderError> {
     Ok(365 * y + y / 4 - y / 100 + y / 400 + months[..month - 1].iter().sum::<i32>() + day)
 }
 
-/// Unlike Option fields, this wrapper lets serde detect duplicates even after a JSON null.
+// Unlike an `Option` field, this lets serde see a duplicate after a JSON null.
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
 struct Nullable<T>(Option<T>);
@@ -2022,7 +2003,6 @@ fn text(output: &mut Value, key: &str, value: Nullable<String>) -> bool {
     truncated
 }
 
-// Rules are opaque source strings. Validate discarded tails, never expand recurrence.
 #[derive(Default)]
 struct Rules {
     values: Vec<String>,
@@ -2125,9 +2105,8 @@ struct Attributes {
     name: Nullable<String>,
 }
 
-/// Photo, message, album and month-in-review records read only these names. Household attribute
-/// names (`location`, `status`, `name`, ...) are never decoded on them, so an unexpected shape
-/// there cannot fail the read or mark it truncated.
+// Read only these names, so that an unexpected `location` or `status` on a photo cannot fail the
+// read.
 #[derive(Default, Deserialize)]
 struct MediaAttributes {
     #[serde(default)]
@@ -2140,8 +2119,6 @@ struct MediaAttributes {
     body: LenientText,
 }
 
-/// Included resources of a media read keep only their type and ID, so their attributes and
-/// relationships are skipped unread.
 #[derive(Default)]
 struct Dropped;
 impl<'de> Deserialize<'de> for Dropped {
@@ -2150,12 +2127,10 @@ impl<'de> Deserialize<'de> for Dropped {
     }
 }
 
-/// A record's attribute set: what it validates and how it projects.
 trait Attrs: Default + for<'de> Deserialize<'de> {
     fn validate(&self) -> Result<bool, ProviderError>;
     fn fields(self, kind: ProjectionKind) -> Result<Value, ProviderError>;
 }
-/// A record's relationship set; `None` projects no `relationships` key.
 trait Rels: Default + for<'de> Deserialize<'de> {
     fn validate(&self) -> Result<bool, ProviderError>;
     fn fields(self) -> Option<Value>;
@@ -2206,7 +2181,6 @@ impl Attrs for MediaAttributes {
             .iter()
             .any(|v| v.0.as_ref().is_some_and(|s| s.len() > MAX_NAME_BYTES)))
     }
-    // Media URLs, file names and dimensions are never read, so they cannot be projected.
     fn fields(self, _: ProjectionKind) -> Result<Value, ProviderError> {
         let mut truncated = false;
         let mut output = json!({});
@@ -2385,7 +2359,6 @@ impl Attributes {
                 output["textTruncated"] = json!(truncated);
                 Ok(output)
             }
-            // Media records decode through `MediaAttributes`, never through this set.
             ProjectionKind::Media => Err(invalid_response()),
             ProjectionKind::Included => {
                 let mut truncated = self.text_truncated();
@@ -2409,7 +2382,6 @@ impl Attributes {
     }
 }
 
-// A linkage is retained by (type,id); it is never promoted to a person identity.
 #[derive(Deserialize)]
 struct Link {
     id: String,
@@ -2555,8 +2527,7 @@ impl Relationships {
     }
 }
 
-// Absence avoids constructing the large typed attribute set for minimal records;
-// explicit null still fails the original object-only contract.
+// Boxed and skipped when absent, because the full set is large; an explicit null still fails.
 #[derive(Default)]
 struct MissingAttributes<A>(Option<Box<JsonObject<A>>>);
 impl<'de, A: Attrs> Deserialize<'de> for MissingAttributes<A> {
@@ -2612,8 +2583,8 @@ impl<A: Attrs, R: Rels> Resource<A, R> {
                     "position",
                 ],
                 Some("avatar") => &["name", "kind"],
-                // Family-member/calendar-account/notification and future resource attributes
-                // are unverified. Retain their identity/linkage, never invent a typed name.
+                // Nobody has seen what these resources hold, so keep their identity and never make
+                // up a name.
                 _ => &[],
             };
             record
@@ -2641,7 +2612,7 @@ struct Metadata {
     #[serde(default)]
     sections: Nullable<Sections>,
 }
-// Nonempty section element schemas are unverified: consume, count, never forward JSON.
+// Nobody has seen what a section holds, so count them and pass nothing on.
 #[derive(Default)]
 struct Sections(usize);
 impl<'de> Deserialize<'de> for Sections {
@@ -2734,7 +2705,6 @@ impl<'de, const INCLUDED: bool, A: Attrs, R: Rels> Deserialize<'de> for Resource
         deserializer.deserialize_seq(ResourcesVisitor::<INCLUDED, A, R>(PhantomData))
     }
 }
-/// The decoded, typed records of one response, before the shared output bound.
 struct Decoded {
     records: Vec<Value>,
     total: usize,
@@ -2745,8 +2715,6 @@ struct Decoded {
     included_known: bool,
     sections: Option<usize>,
 }
-/// Decodes records with attribute set `A` and included resources with `IA`/`IR`. Only the decode
-/// is generic; the output bound below is shared by every read.
 fn decode<A: Attrs, IA: Attrs, IR: Rels>(
     body: &[u8],
     single: bool,
@@ -2842,8 +2810,8 @@ fn project(
         "linkageResolution":"included flag matches retained type/id; false means unresolved, not unassigned",
         "relationshipsCoverage":"known-linkage-only; absent-or-null-relationship-unknown",
         "truncated":false, "coverage":"bounded-response", "upstreamCompleteness":"unknown"});
-    // Serialize each final candidate once to account for escaping. Repeatedly cloning and
-    // serializing the entire envelope would make rich included/linkage responses quadratic.
+    // Serialize each record once: serializing the whole answer for every record dropped would be
+    // quadratic.
     let lengths = |values: &[Value]| {
         values
             .iter()
@@ -2865,7 +2833,6 @@ fn project(
                 output["hint"] = json!("ask for fewer days");
             }
         }
-        // Only the small metadata envelope can grow as we drop primary records.
         let base_bytes = serde_json::to_vec(&output)
             .map_err(|_| invalid_response())?
             .len();
@@ -2932,7 +2899,6 @@ fn resolve_linkage(record: &mut Value, identities: &HashSet<(String, String)>) {
     }
 }
 
-/// Parse the raw wire input as a scalar map: duplicate fields must not disappear into Value.
 #[cfg(test)]
 pub(crate) fn parse_input(raw: &str) -> Result<Value, ProviderError> {
     struct InputVisitor;
