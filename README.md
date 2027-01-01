@@ -39,7 +39,7 @@ Nothing here is documented by Skylight. It was found by trying, or read in
   calendar, chores and lists were seen working in Skylight's own site, not through this plugin.
 - `tasks` isn't "what's left to do today". Skylight's own Today screen also asks for late chores and
   ones nobody has claimed, then hides those that are `complete` or `skipped` and those of people who are
-  switched off. Here late and unclaimed chores come only if asked for, and nothing is hidden by status.
+  switched off. The plugin hides no chores by status.
 - A category isn't always a person, and the category that completed a chore can differ from the one it
   was assigned to.
 - Nobody knows which events and chores at the edges of a range come back, or whether each repeat of one
